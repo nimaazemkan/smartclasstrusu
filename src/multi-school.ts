@@ -825,7 +825,7 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
         const chatM = cb.message?.chat?.id;
         const msgM = cb.message?.message_id;
         if (chatM && msgM) {
-          const allPt: any = await db.prepare("SELECT st.id, st.name, COALESCE((SELECT SUM(delta) FROM ms_points p WHERE p.student_id = st.id), 0) AS pts FROM ms_students st WHERE st.name != '' ORDER BY st.id").all();
+          const allPt: any = await db.prepare("SELECT st.id, st.name, COALESCE((SELECT SUM(delta) FROM ms_points p WHERE p.student_id = st.id), 0) AS pts FROM ms_students st WHERE st.name != '' AND st.school_id = ? ORDER BY pts DESC, st.name").bind(Number(stPt.school_id)).all();
           const listPt = (allPt.results || []) as any[];
           let textPt = "📋 لیست دانش‌آموزان — با دکمه‌ها امتیاز بدهید:\n\n";
           const rowsPt: any[] = [];

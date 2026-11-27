@@ -5368,11 +5368,21 @@ function createBot(env: Env) {
   // ------------------- دکمه‌های معلم -------------------
   bot.hears("📋 لیست", async (ctx) => {
     if (ctx.from?.id !== TEACHER_ID) return;
-    // لیست دانش‌آموزان مدرسه با دکمه‌های سریع امتیاز (⭐ +۱ / 🔻 −۱)
+    // لیست دانش‌آموزان مدرسه‌ی همین معلم (مرتب از بیشترین امتیاز) با دکمه‌های سریع امتیاز (⭐ +۱ / 🔻 −۱)
+    let schoolFilter = 0;
+    try {
+      const sc0: any = await env.telegram_bot_db.prepare("SELECT school_id FROM ms_teachers WHERE tg_id = ?").bind(String(ctx.from?.id || "")).first();
+      if (sc0 && sc0.school_id) schoolFilter = Number(sc0.school_id);
+      if (!schoolFilter) {
+        const sc1: any = await env.telegram_bot_db.prepare("SELECT id FROM schools WHERE admin_tg_id = ? AND admin_tg_id != ''").bind(String(ctx.from?.id || "")).first();
+        if (sc1 && sc1.id) schoolFilter = Number(sc1.id);
+      }
+    } catch {}
     let msList: any[] = [];
     try {
       const r: any = await env.telegram_bot_db
-        .prepare("SELECT st.id, st.name, COALESCE((SELECT SUM(delta) FROM ms_points p WHERE p.student_id = st.id), 0) AS pts FROM ms_students st WHERE st.name != '' ORDER BY st.id")
+        .prepare("SELECT st.id, st.name, COALESCE((SELECT SUM(delta) FROM ms_points p WHERE p.student_id = st.id), 0) AS pts FROM ms_students st WHERE st.name != ''" + (schoolFilter ? " AND st.school_id = ?" : "") + " ORDER BY pts DESC, st.name")
+        .bind(...(schoolFilter ? [schoolFilter] : []))
         .all();
       msList = (r && r.results) || [];
     } catch {}

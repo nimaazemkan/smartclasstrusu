@@ -782,6 +782,70 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
     }
 
     const cb = update?.callback_query;
+    // ===== ⭐ امتیاز سریع معلم از لیست تلگرام (دکمه‌های +۱/−۱) =====
+    if (cb && String(cb.data || "").startsWith("ms:pt:")) {
+      const parts = String(cb.data).split(":");
+      const sid = Number(parts[2] || 0);
+      const act = String(parts[3] || "");
+      const fromPt = String(cb.from?.id || "");
+      let allowed = false;
+      try {
+        const t0: any = await db.prepare("SELECT id FROM ms_teachers WHERE tg_id = ?").bind(fromPt).first();
+        if (t0) allowed = true;
+        if (!allowed) {
+          const s0: any = await db.prepare("SELECT id FROM schools WHERE admin_tg_id = ? AND admin_tg_id != ''").bind(fromPt).first();
+          if (s0) allowed = true;
+        }
+        if (!allowed && Array.isArray(deps.teacherTgIds) && deps.teacherTgIds.map(String).includes(fromPt)) allowed = true;
+      } catch {}
+      const stPt: any = await db.prepare("SELECT * FROM ms_students WHERE id = ?").bind(sid).first();
+      const tokenPt: string = stPt ? await msBotToken(db, deps, Number(stPt.school_id)) : String(deps.defaultBotToken || "");
+      if (!stPt || !allowed) {
+        await msTgAnswerCallback(tokenPt, cb.id, stPt ? "⛔ فقط معلم می‌تواند امتیاز دهد" : "دانش‌آموز یافت نشد");
+        return true;
+      }
+      const ptsNow = async (): Promise<number> => {
+        const q: any = await db.prepare("SELECT COALESCE(SUM(delta),0) AS pts FROM ms_points WHERE student_id = ?").bind(sid).first();
+        return Number((q && q.pts) || 0);
+      };
+      if (act === "info") {
+        await msTgAnswerCallback(tokenPt, cb.id, "⭐ " + stPt.name + ": " + (await ptsNow()) + " امتیاز");
+        return true;
+      }
+      const deltaPt = act === "-1" ? -1 : 1;
+      await db
+        .prepare("INSERT INTO ms_points (school_id, class_id, student_id, delta, reason, created_by, created_at) VALUES (?, (SELECT class_id FROM ms_students WHERE id = ?), ?, ?, 'امتیاز معلم (تلگرام)', ?, ?)")
+        .bind(Number(stPt.school_id), sid, sid, deltaPt, "معلم (تلگرام)", nowIso())
+        .run();
+      try { await msSyncLegacyScore(db, sid, deltaPt); } catch {}
+      const totalPt = await ptsNow();
+      await msTgAnswerCallback(tokenPt, cb.id, (deltaPt > 0 ? "✅ +1" : "🔻 1-") + " " + stPt.name + " — مجموع: " + totalPt);
+      await msTgNotifyStudent(db, deps, Number(stPt.school_id), sid, deltaPt > 0 ? "⭐ یک امتیاز از معلم گرفتی! 🎉 (مجموع: " + totalPt + ")" : "🔻 یک امتیاز کسر شد. (مجموع: " + totalPt + ")");
+      try {
+        const chatM = cb.message?.chat?.id;
+        const msgM = cb.message?.message_id;
+        if (chatM && msgM) {
+          const allPt: any = await db.prepare("SELECT st.id, st.name, COALESCE((SELECT SUM(delta) FROM ms_points p WHERE p.student_id = st.id), 0) AS pts FROM ms_students st WHERE st.name != '' ORDER BY st.id").all();
+          const listPt = (allPt.results || []) as any[];
+          let textPt = "📋 لیست دانش‌آموزان — با دکمه‌ها امتیاز بدهید:\n\n";
+          const rowsPt: any[] = [];
+          listPt.forEach((s, i) => {
+            textPt += (Number(s.id) === sid ? "◀ " : "") + (i + 1) + ". " + s.name + ": " + Number(s.pts || 0) + " امتیاز\n";
+            rowsPt.push([
+              { text: "👤 " + s.name, callback_data: "ms:pt:" + s.id + ":info" },
+              { text: "➕۱", callback_data: "ms:pt:" + s.id + ":+1" },
+              { text: "➖۱", callback_data: "ms:pt:" + s.id + ":-1" },
+            ]);
+          });
+          await fetch(`https://api.telegram.org/bot${tokenPt}/editMessageText`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ chat_id: chatM, message_id: msgM, text: textPt, reply_markup: { inline_keyboard: rowsPt } }),
+          });
+        }
+      } catch {}
+      return true;
+    }
     if (cb && String(cb.data || "").startsWith("ms:ap:")) {
       const parts = String(cb.data).split(":");
       const schoolId = Number(parts[2] || 0);
@@ -929,7 +993,7 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
     const vidObj = msg.video || (msg.document && String(msg.document.mime_type || "").startsWith("video/") ? msg.document : null);
     const audioObj = (msg as any).voice || (msg as any).audio || null;
     const msStripMenu = (x: string): string => String(x || "").replace(/[^\u0600-\u06FF0-9A-Za-z]+/g, "");
-    const msMenuSet = new Set(["پرسش و پاسخ", "رقابت و جوایز", "کارگاه یادگیری", "امتیاز من", "رتبه من", "ارسال تکلیف", "تاریخچه من", "نشانهای من", "استریک من", "نمودار من", "تولد من", "سطح من", "پنل من", "راهنما", "ماموریت روز", "ابزارهای هوشمند کلاس", "لیست", "رتبهبندی", "تکالیف", "غایبین", "ددلاینها", "اکسل", "نمودار", "برنده", "استریکها", "تولدها", "گزارش هفتگی", "کوییز", "کوییزAI", "کوییز چندتایی", "کوییز از PDFمتن", "قرعهکشی", "ارسال همگانی", "انگیزشی", "ریست", "شروع", "کمک", "تکلیف جدید", "کارنامه", "پروفایل", "سطرحم", "دعوت"]);
+    const msMenuSet = new Set(["پرسش و پاسخ", "رقابت و جوایز", "کارگاه یادگیری", "امتیاز من", "رتبه من", "ارسال تکلیف", "تاریخچه من", "نشانهای من", "استریک من", "نمودار من", "تولد من", "سطح من", "پنل من", "راهنما", "ماموریت روز", "ابزارهای هوشمند کلاس", "لیست", "رتبهبندی", "تکالیف", "غایبین", "ددلاینها", "اکسل", "نمودار", "برنده", "استریکها", "تولدها", "گزارش هفتگی", "کوییز", "کوییزAI", "کوییز چندتایی", "کوییز از PDFمتن", "قرعهکشی", "ارسال همگانی", "انگیزشی", "ریست", "شروع", "کمک", "تکلیف جدید", "کارنامه", "پروفایل", "سطرحم", "دعوت"].map((x) => msStripMenu(x)));
     const isMenuText = Boolean(text && (text.trim().startsWith("/") || msMenuSet.has(msStripMenu(text)) || msStripMenu(text).length < 2));
     const chatType = String(msg.chat?.type || "");
     const hwKeyword = /(تکلیف|تمرین|انشا|صفحه|جزوه)/.test(String(text || ""));

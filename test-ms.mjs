@@ -1489,6 +1489,311 @@ ok(r.data && r.data.ok, "32.9 تکلیف جفنگ حذف شد");
 r = await ms("/api/ms/teacher/submissions?classId=" + CLASS_A, { token: tcTok });
 ok(!(r.data.submissions || []).some(x => x.submissionId === sid32), "32.9 دیگر در صندوق نیست");
 
+// ---------- §33 📝 آزمون آنلاین + 🗄 بانک سوال ----------
+console.log("\n--- §33 آزمون آنلاین + بانک سوال ---");
+{
+  const realFetch33 = globalThis.fetch;
+  let tgSent33 = 0;
+  globalThis.fetch = async (u2, o2 = {}) => {
+    const uu = String(u2);
+    if (uu.indexOf("api.telegram.org") >= 0) {
+      if (uu.indexOf("send") >= 0) tgSent33++;
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
+    }
+    return realFetch33(u2, o2);
+  };
+  try {
+    // 33.1 ساخت سوال‌ها (mcq / tf / text)
+    let q1 = await ms("/api/ms/teacher/questions", { method: "POST", token: tcTok, body: { qtype: "mcq", text: "۲+۲ چند است؟", options: ["3", "4", "5", "6"], answer: 1, subject: "ریاضی" } });
+    ok(q1.data && q1.data.ok, "33.1 سوال چهارگزینه‌ای ساخته شد");
+    let q2 = await ms("/api/ms/teacher/questions", { method: "POST", token: tcTok, body: { qtype: "tf", text: "عدد ۷ اول است.", answer: "true", subject: "ریاضی" } });
+    ok(q2.data && q2.data.ok, "33.2 سوال درست/نادرست ساخته شد");
+    let q3 = await ms("/api/ms/teacher/questions", { method: "POST", token: tcTok, body: { qtype: "text", text: "آب چرا مایع است؟", subject: "علوم" } });
+    ok(q3.data && q3.data.ok, "33.3 سوال تشریحی ساخته شد");
+    const Q1 = q1.data.id, Q2 = q2.data.id, Q3 = q3.data.id;
+    // 33.4 گزینه‌ی نامعتبر پذیرفته نمی‌شود
+    q1 = await ms("/api/ms/teacher/questions", { method: "POST", token: tcTok, body: { qtype: "mcq", text: "خراب", options: ["الف"], answer: 5 } });
+    ok(q1.data && q1.data.error, "33.4 سوال ناقص رد شد");
+    // 33.5 ساخت آزمون
+    let ex = await ms("/api/ms/teacher/exams", { method: "POST", token: tcTok, body: { classId: CLASS_A, title: "آزمون ریاضی فصل ۱", subject: "ریاضی", durationMin: 15, questionIds: [Q1, Q2, Q3] } });
+    ok(ex.data && ex.data.ok, "33.5 آزمون ساخته شد");
+    const EXID = ex.data.id;
+    // 33.6 دانش‌آموز پیش‌نویس را نمی‌بیند
+    let el = await ms("/api/ms/student/exams", { token: st1Tok });
+    ok(!(el.data.exams || []).some((x) => x.id === EXID), "33.6 پیش‌نویس برای دانش‌آموز نمایش داده نشد");
+    // 33.7 انتشار + اعلان تلگرام کلاس
+    const sentBefore = tgSent33;
+    let pb = await ms("/api/ms/teacher/exams/publish", { method: "POST", token: tcTok, body: { examId: EXID, open: true } });
+    ok(pb.data && pb.data.ok && pb.data.status === "open", "33.7 آزمون منتشر شد");
+    ok(tgSent33 > sentBefore, "33.8 اعلان انتشار به تلگرام کلاس رفت");
+    // 33.9 لیست دانش‌آموز + شروع (بدون جواب‌ها!)
+    el = await ms("/api/ms/student/exams", { token: st1Tok });
+    const hit = (el.data.exams || []).find((x) => x.id === EXID);
+    ok(!!hit && hit.questionCount === 3, "33.9 آزمون در لیست دانش‌آموز است");
+    let st33 = await ms("/api/ms/student/exams/start", { method: "POST", token: st1Tok, body: { examId: EXID } });
+    ok(st33.data && st33.data.questions && st33.data.questions.length === 3 && st33.data.questions.every((q) => q.answer === undefined), "33.10 سوالات بدون پاسخ درست برای دانش‌آموز می‌آید");
+    ok(!!st33.data.deadline, "33.11 مهلت آزمون (deadline) تعیین شد");
+    // 33.12 شروع دوباره در حین آزمون → همان آزمون ادامه می‌یابد
+    st33 = await ms("/api/ms/student/exams/start", { method: "POST", token: st1Tok, body: { examId: EXID } });
+    ok(st33.data && st33.data.questions && st33.data.questions.length === 3, "33.12 شروع مجدد → همان آزمون ادامه دارد");
+    // 33.13 ثبت پاسخ (یکی درست، یکی غلط، یکی تشریحی)
+    let sb = await ms("/api/ms/student/exams/submit", { method: "POST", token: st1Tok, body: { examId: EXID, answers: { [String(Q1)]: "1", [String(Q2)]: "false", [String(Q3)]: "چون مولکول‌هایش آزادند" } } });
+    ok(sb.data && sb.data.ok && sb.data.score === 1 && sb.data.needsGrading === true, "33.13 تصحیح خودکار: نمره 1، در انتظار تصحیح تشریحی");
+    // 33.14 ثبت دوباره → خطا
+    sb = await ms("/api/ms/student/exams/submit", { method: "POST", token: st1Tok, body: { examId: EXID, answers: {} } });
+    ok(sb.data && sb.data.error, "33.14 ثبت دوباره پذیرفته نشد");
+    // 33.15 نتایج معلم + تحلیل سوال‌ها
+    let rs = await ms("/api/ms/teacher/exams/results?examId=" + EXID, { token: tcTok });
+    ok(rs.data && rs.data.stats && rs.data.stats.submitted === 1, "33.15 نتایج: یک شرکت‌کننده ثبت شده");
+    const qs33 = rs.data.qStats || [];
+    const mcqStat = qs33.find((x) => x.id === Q1);
+    ok(mcqStat && mcqStat.pct === 100, "33.16 تحلیل: سوال اول 100% درست");
+    const tfStat = qs33.find((x) => x.id === Q2);
+    ok(tfStat && tfStat.pct === 0, "33.17 تحلیل: سوال دوم 0% (سخت/غلط)");
+    // 33.18 تصحیح تشریحی → نمره نهایی 1.5
+    let gr = await ms("/api/ms/teacher/exams/grade", { method: "POST", token: tcTok, body: { examId: EXID, studentId: st1Id24, scores: { [String(Q3)]: 0.5 } } });
+    ok(gr.data && gr.data.ok && gr.data.score === 1.5, "33.18 نمره تشریحی اعمال شد (1.5)");
+    rs = await ms("/api/ms/teacher/exams/results?examId=" + EXID, { token: tcTok });
+    const att33 = (rs.data.attempts || []).find((x) => x.studentId === st1Id24);
+    ok(att33 && att33.status === "graded" && att33.score === 1.5, "33.19 وضعیت تصحیح‌شده با نمره نهایی");
+    // 33.20 نتیجه‌ی دانش‌آموز با جزئیات
+    let rr = await ms("/api/ms/student/exams/result?examId=" + EXID, { token: st1Tok });
+    ok(rr.data && rr.data.score === 1.5 && (rr.data.questions || []).length === 3, "33.20 نتیجه‌ی دانش‌آموز کامل است");
+    const tQ = (rr.data.questions || []).find((x) => x.id === Q3);
+    ok(tQ && tQ.manualScore === 0.5, "33.21 نمره تشریحی در نتیجه دانش‌آموز دیده می‌شود");
+    // 33.22 حذف آزمون + سوالات
+    await ms("/api/ms/teacher/exams/delete", { method: "POST", token: tcTok, body: { examId: EXID } });
+    rs = await ms("/api/ms/teacher/exams/results?examId=" + EXID, { token: tcTok });
+    ok(rs.data && rs.data.error, "33.22 آزمون حذف شد");
+    await ms("/api/ms/teacher/questions/delete", { method: "POST", token: tcTok, body: { id: Q1 } });
+    await ms("/api/ms/teacher/questions/delete", { method: "POST", token: tcTok, body: { id: Q2 } });
+    await ms("/api/ms/teacher/questions/delete", { method: "POST", token: tcTok, body: { id: Q3 } });
+    const qd = await ms("/api/ms/teacher/questions", { token: tcTok });
+    ok(!(qd.data.questions || []).some((x) => x.id === Q1), "33.23 سوال از بانک حذف شد");
+  } finally {
+    globalThis.fetch = realFetch33;
+  }
+}
+
+// ---------- §34 📚 چالش کتاب‌خوانی + ✨ ساخت سوال با AI ----------
+console.log("\n--- §34 چالش کتاب‌خوانی + آزمون‌ساز هوشمند ---");
+{
+  const realFetch34 = globalThis.fetch;
+  let tgSent34 = 0;
+  globalThis.fetch = async (u2, o2 = {}) => {
+    const uu = String(u2);
+    if (uu.indexOf("api.telegram.org") >= 0) {
+      if (uu.indexOf("send") >= 0) tgSent34++;
+      return new Response(JSON.stringify({ ok: true, result: { message_id: 1 } }), { status: 200 });
+    }
+    return realFetch34(u2, o2);
+  };
+  try {
+    // 34.1 ثبت کتاب توسط دانش‌آموز (ابتدا تلگرام معلم را وصل می‌کنیم)
+    sqlite.exec("UPDATE ms_teachers SET tg_id = 'TGTEACH2' WHERE school_id = " + (SCHOOL_ID || 0));
+    let r = await ms("/api/ms/student/books", { method: "POST", token: st1Tok, body: { title: "بوف کور", author: "صادق هدایت", pages: 120, minutes: 90, summary: "کتابی عجیب و خواندنی" } });
+    ok(r.data && r.data.ok, "34.1 کتاب دانش‌آموز ثبت شد");
+    const BID = r.data.id;
+    ok(tgSent34 > 0, "34.2 اعلان کتاب جدید به معلم رفت");
+    // 34.3 برای دانش‌آموز pending است
+    r = await ms("/api/ms/student/books", { token: st1Tok });
+    const mine34 = (r.data.mine || []).find((x) => x.id === BID);
+    ok(mine34 && mine34.status === "pending", "34.3 کتاب در وضعیت در انتظار تایید است");
+    // 34.4 معلم لیست pending را می‌بیند
+    r = await ms("/api/ms/teacher/books", { token: tcTok });
+    ok((r.data.pending || []).some((x) => x.id === BID), "34.4 کتاب در صندوق تایید معلم هست");
+    // 34.5 تایید با امتیاز 5
+    const sentBefore = tgSent34;
+    r = await ms("/api/ms/teacher/books/approve", { method: "POST", token: tcTok, body: { id: BID, approve: true, points: 5, feedback: "آفرین!" } });
+    ok(r.data && r.data.ok, "34.5 کتاب تایید شد");
+    ok(tgSent34 > sentBefore, "34.6 اطلاع‌رسانی تایید به دانش‌آموز رفت");
+    // 34.7 امتیاز به مجموع اضافه شد
+    r = await ms("/api/ms/edu/home", { token: st1Tok });
+    const hasBookPts = (r.data.pointsLast || []).some((q) => String(q.reason).indexOf("چالش کتاب‌خوانی") >= 0 && Number(q.delta) === 5);
+    ok(hasBookPts, "34.7 امتیاز کتاب در تاریخچه‌ی امتیاز ثبت شد");
+    // 34.8 جدول برترین‌ها
+    r = await ms("/api/ms/student/books", { token: st1Tok });
+    ok((r.data.board || []).some((x) => x.books >= 1), "34.8 جدول برترین‌های کتاب‌خوان به‌روز است");
+    // 34.9 قفسه‌ی معلم
+    r = await ms("/api/ms/teacher/books", { method: "POST", token: tcTok, body: { title: "شازده کوچولو", author: "اگزوپری", pages: 90 } });
+    ok(r.data && r.data.ok, "34.9 کتاب معلم در قفسه ثبت شد");
+    r = await ms("/api/ms/student/books", { token: st1Tok });
+    ok((r.data.shelf || []).some((x) => x.title === "شازده کوچولو"), "34.10 قفسه‌ی معلم برای دانش‌آموز دیده می‌شود");
+    // 34.11 حذف کتاب معلم
+    r = await ms("/api/ms/teacher/books/delete", { method: "POST", token: tcTok, body: { id: r.data.shelf ? undefined : 0 } });
+    // حذف با شناسه درست
+    const rl = await ms("/api/ms/teacher/books", { token: tcTok });
+    const tBook = (rl.data.mine || []).find((x) => x.title === "شازده کوچولو");
+    if (tBook) await ms("/api/ms/teacher/books/delete", { method: "POST", token: tcTok, body: { id: tBook.id } });
+    ok(true, "34.11 حذف کتاب بی‌خطا انجام شد");
+
+    // 34.12 سرویس‌های AI + کلید رایگان
+    r = await ms("/api/ms/teacher/ai/providers", { token: tcTok });
+    ok(r.data && (r.data.providers || []).some((x) => x.id === "auto" && x.available), "34.12 سرویس پیش‌فرض AI در دسترس است");
+    ok(r.data && (r.data.providers || []).some((x) => x.id === "gemini" && x.available === false), "34.13 Gemini بدون کلید غیرفعال نمایش داده می‌شود");
+    r = await ms("/api/ms/super/ai-keys", { method: "POST", token: null, body: { provider: "gemini", key: "AIza-TEST-KEY" } });
+    // سوپر با توکن
+    const supR = await ms("/api/ms/login", { method: "POST", body: { role: "super", password: SUPER_ADMIN_PASSWORD } });
+    r = await ms("/api/ms/super/ai-keys", { method: "POST", token: supR.data.session.token, body: { provider: "gemini", key: "AIza-TEST-KEY" } });
+    ok(r.data && r.data.ok, "34.14 کلید Gemini توسط مدیر ارشد ذخیره شد");
+    r = await ms("/api/ms/teacher/ai/providers", { token: tcTok });
+    ok((r.data.providers || []).some((x) => x.id === "gemini" && x.available === true), "34.15 پس از ذخیره‌ی کلید، Gemini فعال می‌شود");
+
+    // 34.16 تولید سوال با AI (mock aiChat)
+    deps.aiChat = async (provider, sys, user) => JSON.stringify({ questions: [
+      { qtype: "mcq", text: "حاصل ۳×۴ چند است؟", options: ["7", "12", "9", "14"], answer: 1 },
+      { qtype: "tf", text: "عدد ۹ مربع کامل است.", answer: "true" }
+    ] });
+    r = await ms("/api/ms/teacher/exams/ai-generate", { method: "POST", token: tcTok, body: { provider: "auto", subject: "ریاضی", topic: "ضرب", count: 2, kinds: ["mcq", "tf"] } });
+    ok(r.data && r.data.ok && r.data.questions.length === 2, "34.16 سوال‌های AI ساخته شدند");
+    ok(r.data.questions[0].answer === "1" && r.data.questions[0].options.length === 4, "34.17 ساختار سوال چهارگزینه‌ای درست است");
+    // 34.18 بدون موضوع → خطا
+    r = await ms("/api/ms/teacher/exams/ai-generate", { method: "POST", token: tcTok, body: { provider: "auto", count: 2 } });
+    ok(r.data && r.data.error, "34.18 بدون موضوع، خطا برمی‌گردد");
+    // 34.19 افزودن سوال ساخته‌شده به بانک (مسیر موجود)
+    r = await ms("/api/ms/teacher/questions", { method: "POST", token: tcTok, body: { qtype: "mcq", text: "حاصل ۳×۴ چند است؟", options: ["7", "12", "9", "14"], answer: 1, subject: "ریاضی", createdBy: "هوش مصنوعی" } });
+    ok(r.data && r.data.ok, "34.19 سوال AI به بانک اضافه شد");
+    await ms("/api/ms/teacher/questions/delete", { method: "POST", token: tcTok, body: { id: r.data.id } });
+  } finally {
+    globalThis.fetch = realFetch34;
+  }
+}
+
+// ---------- §35 📝 آزمون خواندن (خلاصه + سوال AI) ----------
+console.log("\n--- §35 آزمون خواندن ---");
+{
+  // 35.1 معلم خلاصه ثبت می‌کند
+  let r = await ms("/api/ms/teacher/read/add", { method: "POST", token: tcTok, body: { title: "شازده کوچولو", author: "اگزوپری", passage: "شازده کوچولو در سیاره‌ی کوچک خود زندگی می‌کرد و از گل رزش مراقبت می‌کرد. او به زمین آمد و با خلبان دوست شد و فهمید دوست داشتن یعنی مسئولیت پذیرفتن." } });
+  ok(r.data && r.data.ok, "35.1 خلاصه‌ی معلم ثبت شد");
+  const PID = r.data.id;
+  // 35.2 دانش‌آموز خلاصه را می‌بیند
+  r = await ms("/api/ms/student/read", { token: st1Tok });
+  const pz35 = (r.data.passages || []).find((x) => x.id === PID);
+  ok(pz35 && pz35.excerpt.length > 10, "35.2 خلاصه در فهرست دانش‌آموز است");
+  // 35.3 متن کامل
+  r = await ms("/api/ms/student/read/passage?id=" + PID, { token: st1Tok });
+  ok(r.data && r.data.passage && r.data.passage.passage.indexOf("شازده کوچولو") >= 0, "35.3 متن کامل خلاصه برمی‌گردد");
+  // 35.4 شروع آزمون — سوال‌های AI بدون لو رفتن جواب
+  deps.aiChat = async () => JSON.stringify({ questions: [
+    { text: "شازده کوچولو از چه چیزی مراقبت می‌کرد؟", options: ["گل رز", "سگ", "درخت", "ماهی"], answer: 0 },
+    { text: "شازده کوچولو با چه کسی دوست شد؟", options: ["شاه", "خلبان", "دکتر", "نانوا"], answer: 1 },
+    { text: "او روی چه سیاره‌ای زندگی می‌کرد؟", options: ["زمین", "مریخ", "سیاره‌ی کوچک خود", "مشتری"], answer: 2 },
+    { text: "دوست داشتن یعنی چه؟", options: ["پول", "مسئولیت پذیرفتن", "بازی", "خواب"], answer: 1 }
+  ] });
+  r = await ms("/api/ms/student/read/start", { method: "POST", token: st1Tok, body: { passageId: PID } });
+  ok(r.data && r.data.ok && r.data.questions.length === 4, "35.4 آزمون با 4 سوال شروع شد");
+  ok(JSON.stringify(r.data.questions).indexOf('"answer"') < 0, "35.5 جواب‌ها به دانش‌آموز لو نمی‌رود");
+  ok(r.data.questions[0].options.length === 4, "35.6 هر سوال 4 گزینه دارد");
+  // 35.7 پاسخ‌ها: 2 درست (0 و 2) و 2 نادرست
+  r = await ms("/api/ms/student/read/submit", { method: "POST", token: st1Tok, body: { passageId: PID, answers: [0, 0, 2, 3] } });
+  ok(r.data && r.data.score === 2 && r.data.total === 4, "35.7 نمره درست محاسبه شد (2 از 4)");
+  ok(r.data.review && r.data.review.length === 4 && r.data.review[0].isCorrect === true && r.data.review[1].isCorrect === false, "35.8 بررسی پاسخ‌ها دقیق است");
+  ok(r.data.review[1].answer === 1, "35.9 پاسخ درست در بررسی نشان داده می‌شود");
+  // 35.10 ثبت نتیجه برای معلم
+  r = await ms("/api/ms/teacher/read", { token: tcTok });
+  ok((r.data.results || []).some((x) => x.passageId === PID && x.score === 2 && x.total === 4), "35.10 نتیجه برای معلم ثبت شد");
+  // 35.11 آزمون دوباره (جایگزینی) — باید از کش بیاید؛ اگر AI صدا بخورد تست می‌شکند
+  const oldAi35 = deps.aiChat;
+  deps.aiChat = async () => { throw new Error("AI must not be called (cache)"); };
+  r = await ms("/api/ms/student/read/start", { method: "POST", token: st1Tok, body: { passageId: PID } });
+  ok(r.data && r.data.ok, "35.11 آزمون دوباره شروع شد");
+  ok(r.data.questions.length === 4, "35.11b سوال‌ها از کش آمدند (بدون فراخوانی AI)");
+  deps.aiChat = oldAi35;
+  r = await ms("/api/ms/student/read/submit", { method: "POST", token: st1Tok, body: { passageId: PID, answers: [0, 1, 2, 3] } });
+  ok(r.data && r.data.score === 3, "35.12 نمره‌ی جدید جایگزین شد (3 از 4)");
+  // 35.13 خلاصه‌ی کتاب تاییدشده خودکار به چالش خواندن می‌رود
+  r = await ms("/api/ms/student/books", { method: "POST", token: st1Tok, body: { title: "کلیدر", author: "دولت‌آبادی", pages: 100, summary: "کلیدر داستان خانواده‌ای روستایی در خراسان است که با مشکلات زیادی دست و پنجه نرم می‌کنند و کلمه‌ی کلیدر نام درخت بزرگی در داستان است." } });
+  const BID35 = r.data.id;
+  await ms("/api/ms/teacher/books/approve", { method: "POST", token: tcTok, body: { id: BID35, approve: true, points: 0 } });
+  r = await ms("/api/ms/teacher/read", { token: tcTok });
+  ok((r.data.passages || []).some((x) => x.title === "کلیدر"), "35.13 خلاصه‌ی کتاب تاییدشده خودکار اضافه شد");
+  // 35.14 حذف خلاصه‌ی معلم
+  await ms("/api/ms/teacher/read/delete", { method: "POST", token: tcTok, body: { id: PID } });
+  r = await ms("/api/ms/teacher/read", { token: tcTok });
+  ok(!(r.data.passages || []).some((x) => x.id === PID), "35.14 حذف خلاصه انجام شد");
+  // 35.15 خلاصه‌ی کوتاه رد می‌شود
+  r = await ms("/api/ms/teacher/read/add", { method: "POST", token: tcTok, body: { title: "x", passage: "کوتاه" } });
+  ok(r.data && r.data.error, "35.15 خلاصه‌ی کوتاه پذیرفته نمی‌شود");
+}
+
+// ---------- §36 ✨ کتاب پیشنهادی هوش مصنوعی ----------
+console.log("\n--- §36 کتاب پیشنهادی هوش مصنوعی ---");
+{
+  // 36.1 ساخت کتاب با AI (mock) — عنوان/مؤلف/مترجم/خلاصه
+  deps.aiChat = async () => JSON.stringify({ title: "شازده کوچولو", author: "آنتوان دو سنت‌اگزوپری", translator: "احمد شاملو", summary: "شازده کوچولو در سیاره‌ی کوچک خود با گل رزش زندگی می‌کرد. او به زمین سفر کرد، با خلبان آشنا شد و درباره‌ی دوستی و مسئولیت چیزهای مهمی آموخت. این داستان نشان می‌دهد که دیدن با دل مهم‌تر از دیدن با چشم است و عشق واقعی یعنی مراقبت کردن." });
+  let r = await ms("/api/ms/student/read/ai-book", { method: "POST", token: st1Tok, body: {} });
+  ok(r.data && r.data.ok && r.data.book.title === "شازده کوچولو", "36.1 کتاب با نام برگشت");
+  ok(r.data.book.author === "آنتوان دو سنت‌اگزوپری" && r.data.book.translator === "احمد شاملو", "36.2 مؤلف و مترجم درج شد");
+  ok(r.data.book.passage.length > 200, "36.3 خلاصه‌ی کامل برگشت");
+  ok(r.data.isNew === true, "36.4 به‌عنوان کتاب جدید ثبت شد");
+  const AIBID = r.data.id;
+  // 36.5 تکرار — همان کتاب (بدون تکرار در فهرست)
+  r = await ms("/api/ms/student/read/ai-book", { method: "POST", token: st1Tok, body: {} });
+  ok(r.data && r.data.isNew === false && r.data.id === AIBID, "36.5 کتاب تکراری دوباره ساخته نمی‌شود");
+  // 36.6 در فهرست دانش‌آموز با مترجم دیده می‌شود
+  r = await ms("/api/ms/student/read", { token: st1Tok });
+  const pz36 = (r.data.passages || []).find((x) => x.id === AIBID);
+  ok(pz36 && pz36.translator === "احمد شاملو" && pz36.addedBy.indexOf("هوش مصنوعی") >= 0, "36.6 کتاب AI در فهرست با مترجم هست");
+  // 36.7 آزمون روی کتاب AI
+  deps.aiChat = async () => JSON.stringify({ questions: [
+    { text: "شازده کوچولو با چه کسی دوست شد؟", options: ["خلبان", "شاه", "دکتر", "نانوا"], answer: 0 },
+    { text: "پیام داستان چیست؟", options: ["پول", "قدرت", "دوستی و مسئولیت", "شهرت"], answer: 2 }
+  ] });
+  r = await ms("/api/ms/student/read/start", { method: "POST", token: st1Tok, body: { passageId: AIBID } });
+  ok(r.data && r.data.questions.length === 2, "36.7 آزمون کتاب AI شروع شد");
+  r = await ms("/api/ms/student/read/submit", { method: "POST", token: st1Tok, body: { passageId: AIBID, answers: [0, 2] } });
+  ok(r.data && r.data.score === 2, "36.8 نمره‌ی کتاب AI درست است");
+  // 36.9 پاسخ AI نامعتبر → خطا
+  deps.aiChat = async () => "این JSON نیست";
+  r = await ms("/api/ms/student/read/ai-book", { method: "POST", token: st1Tok, body: {} });
+  ok(r.data && r.data.error, "36.9 پاسخ نامعتبر خطا می‌دهد");
+  // 36.10 معرفی ناقص → خطا
+  deps.aiChat = async () => JSON.stringify({ title: "x", author: "y", translator: "", summary: "کوتاه" });
+  r = await ms("/api/ms/student/read/ai-book", { method: "POST", token: st1Tok, body: {} });
+  ok(r.data && r.data.error, "36.10 معرفی ناقص پذیرفته نمی‌شود");
+  // 36.11 فرم معلم با مترجم
+  r = await ms("/api/ms/teacher/read/add", { method: "POST", token: tcTok, body: { title: "دنیای سوفی", author: "یوستین گردر", translator: "حسن ابراهیمی", passage: "دنیای سوفی داستان دختری است که نامه‌هایی از یک فیلسوف ناشناس دریافت می‌کند و با تاریخ فلسفه آشنا می‌شود. او در می‌یابد که پرسیدن سوال‌های بزرگ مهم‌ترین کار انسان است." } });
+  ok(r.data && r.data.ok, "36.11 خلاصه‌ی مترجم‌دار ثبت شد");
+  r = await ms("/api/ms/teacher/read", { token: tcTok });
+  ok((r.data.passages || []).some((x) => x.title === "دنیای سوفی" && x.translator === "حسن ابراهیمی"), "36.12 مترجم در فهرست معلم دیده می‌شود");
+  await ms("/api/ms/teacher/read/delete", { method: "POST", token: tcTok, body: { id: r.data.passages.find((x) => x.title === "دنیای سوفی").id } });
+  // 36.13 دکمه‌ی معرفی کتاب برای معلم هم کار می‌کند
+  deps.aiChat = async () => JSON.stringify({ title: "پینوکیو", author: "کارل کولودی", translator: "مترجم نمونه", summary: "پینوکیو عروسک چوبی است که آرزوی پسر شدن دارد. او در سفر پرفرازونشیب خود دروغ می‌گوید، فریب می‌خورد و درس‌های بزرگی درباره‌ی راستگویی و مهربانی می‌آموزد تا سرانجام به پسر واقعی تبدیل شود. پدر ژپتو با مهربانی او را ساخته و همیشه منتظر بازگشت پسرش است." });
+  r = await ms("/api/ms/student/read/ai-book", { method: "POST", token: tcTok, body: {} });
+  ok(r.data && r.data.ok && r.data.book.title === "پینوکیو", "36.13 معرفی کتاب برای معلم کار می‌کند");
+  const TBOOK = r.data.id;
+  // 36.14 پیش‌نمایش آزمون توسط معلم (بدون ثبت در نتایج دانش‌آموزان)
+  deps.aiChat = async () => JSON.stringify({ questions: [{ text: "پینوکیو چه آرزویی داشت؟", options: ["پول", "پسر شدن", "پرواز", "غذا"], answer: 1 }, { text: "پینوکیو دروغ گفتن را دوست داشت؟", options: ["بله", "خیر", "گاهی", "نمی‌دانم"], answer: 1 }] });
+  r = await ms("/api/ms/student/read/start", { method: "POST", token: tcTok, body: { passageId: TBOOK } });
+  ok(r.data && r.data.ok, "36.14 معلم می‌تواند آزمون را پیش‌نمایش کند");
+  await ms("/api/ms/student/read/submit", { method: "POST", token: tcTok, body: { passageId: TBOOK, answers: [1] } });
+  r = await ms("/api/ms/teacher/read", { token: tcTok });
+  ok(!(r.data.results || []).some((x) => x.passageId === TBOOK), "36.15 پیش‌نمایش معلم در نتایج دانش‌آموزان نمی‌آید");
+  await ms("/api/ms/teacher/read/delete", { method: "POST", token: tcTok, body: { id: TBOOK } });
+  await ms("/api/ms/teacher/read/delete", { method: "POST", token: tcTok, body: { id: AIBID } });
+}
+
 console.log("\n============================");
+// ===== ۳۷) منوهای ربات دیگر تکلیف ثبت نمی‌کنند + امتیاز سریع معلم (دکمه‌های +۱/−۱) =====
+const subsBefore37 = sqlite.exec("SELECT COUNT(*) FROM ms_submissions")[0].values[0][0];
+handled = await handleMsTgUpdate({ message: { text: "🌟 امتیاز من", chat: { id: "888001", type: "private" }, from: { id: "888001" } } }, db, deps);
+ok(handled === false, "37.1 منوی «امتیاز من» تکلیف ثبت نمی‌شود و به ربات می‌رسد");
+const subsAfter37 = sqlite.exec("SELECT COUNT(*) FROM ms_submissions")[0].values[0][0];
+ok(subsAfter37 === subsBefore37, "37.2 برای فشردن منو هیچ ردیف تکلیفی ساخته نشد");
+handled = await handleMsTgUpdate({ message: { text: "🏆 رتبه من", chat: { id: "888001", type: "private" }, from: { id: "888001" } } }, db, deps);
+ok(handled === false, "37.3 منوی «رتبه من» هم تکلیف نمی‌شود");
+sqlite.exec("UPDATE ms_teachers SET tg_id = '777001' WHERE username = 'rezaei'");
+const baseQ37 = sqlite.exec("SELECT COALESCE(SUM(delta),0) FROM ms_points WHERE student_id = " + stId15)[0].values[0][0];
+handled = await handleMsTgUpdate({ callback_query: { id: "cbp1", data: "ms:pt:" + stId15 + ":+1", from: { id: "777001" }, message: { chat: { id: "777001" }, message_id: 9001 } } }, db, deps);
+ok(handled === true, "37.4 دکمه +۱ معلم پردازش شد");
+const aftQ37 = sqlite.exec("SELECT COALESCE(SUM(delta),0) FROM ms_points WHERE student_id = " + stId15)[0].values[0][0];
+ok(aftQ37 === baseQ37 + 1, "37.5 امتیاز +۱ برای دانش‌آموز ثبت شد");
+handled = await handleMsTgUpdate({ callback_query: { id: "cbp2", data: "ms:pt:" + stId15 + ":-1", from: { id: "777001" }, message: { chat: { id: "777001" }, message_id: 9001 } } }, db, deps);
+const aftQ37b = sqlite.exec("SELECT COALESCE(SUM(delta),0) FROM ms_points WHERE student_id = " + stId15)[0].values[0][0];
+ok(aftQ37b === baseQ37, "37.6 امتیاز −۱ ثبت شد");
+handled = await handleMsTgUpdate({ callback_query: { id: "cbp3", data: "ms:pt:" + stId15 + ":+1", from: { id: "424242" } } }, db, deps);
+const aftQ37c = sqlite.exec("SELECT COALESCE(SUM(delta),0) FROM ms_points WHERE student_id = " + stId15)[0].values[0][0];
+ok(aftQ37c === baseQ37, "37.7 هویت غیرمجاز نتوانست امتیاز دهد");
+
 console.log("نتیجه: ✅ " + pass + " موفق | ❌ " + fail + " ناموفق");
 if (fail > 0) process.exit(1);

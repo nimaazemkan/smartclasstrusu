@@ -5368,6 +5368,28 @@ function createBot(env: Env) {
   // ------------------- دکمه‌های معلم -------------------
   bot.hears("📋 لیست", async (ctx) => {
     if (ctx.from?.id !== TEACHER_ID) return;
+    // لیست دانش‌آموزان مدرسه با دکمه‌های سریع امتیاز (⭐ +۱ / 🔻 −۱)
+    let msList: any[] = [];
+    try {
+      const r: any = await env.telegram_bot_db
+        .prepare("SELECT st.id, st.name, COALESCE((SELECT SUM(delta) FROM ms_points p WHERE p.student_id = st.id), 0) AS pts FROM ms_students st WHERE st.name != '' ORDER BY st.id")
+        .all();
+      msList = (r && r.results) || [];
+    } catch {}
+    if (msList.length > 0) {
+      let text = "📋 لیست دانش‌آموزان — با دکمه‌های کنار هر نفر امتیاز بدهید:\n\n";
+      const rows: any[] = [];
+      msList.forEach((s, i) => {
+        text += `${i + 1}. ${s.name}: ${Number(s.pts || 0)} امتیاز\n`;
+        rows.push([
+          { text: "👤 " + s.name, callback_data: "ms:pt:" + s.id + ":info" },
+          { text: "➕۱", callback_data: "ms:pt:" + s.id + ":+1" },
+          { text: "➖۱", callback_data: "ms:pt:" + s.id + ":-1" },
+        ]);
+      });
+      await ctx.reply(text, { reply_markup: { inline_keyboard: rows } });
+      return;
+    }
     const all = await getAllStudents(env.telegram_bot_db);
     if (all.length === 0) return void (await ctx.reply("هنوز کسی ثبت‌نام نکرده."));
     let text = "📋 لیست:\n\n"; all.forEach((s, i) => text += `${i + 1}. ${s.name}: ${s.score} امتیاز\n`);
@@ -5381,8 +5403,26 @@ function createBot(env: Env) {
   });
   bot.hears("📅 تکالیف", async (ctx) => {
     if (ctx.from?.id !== TEACHER_ID) return;
-    const hw = await getAllHomework(env.telegram_bot_db, 20);
-    let text = "📅 تکالیف:\n\n"; hw.forEach((h) => text += `${h.score > 0 ? "✅" : h.feedback ? "💬" : "⏳"} ${toJalali(h.date)} — ${h.name} (ID: ${h.id})\n`);
+    let text = "📅 تکالیف (جدیدترین):\n\n";
+    // تکالیف ارسالی از اپ/وب/تلگرام (سامانه‌ی مدرسه)
+    let msHw: any[] = [];
+    try {
+      const r: any = await env.telegram_bot_db
+        .prepare("SELECT s.id, s.created_at, s.score, s.feedback, s.reviewed_at, s.text, s.student_id, (CASE WHEN s.photo_b64 IS NOT NULL AND s.photo_b64 != '' THEN 1 ELSE 0 END) AS hp, (CASE WHEN s.video_b64 IS NOT NULL AND s.video_b64 != '' THEN 1 ELSE 0 END) AS hv, COALESCE(st.name,'') AS name FROM ms_submissions s LEFT JOIN ms_students st ON st.id = s.student_id ORDER BY s.id DESC LIMIT 15")
+        .all();
+      msHw = (r && r.results) || [];
+    } catch {}
+    for (const h of msHw) {
+      const kind = Number(h.hv) ? "🎥" : Number(h.hp) ? "📸" : "📝";
+      const st2 = String(h.reviewed_at || "") ? "✅" : String(h.feedback || "") ? "💬" : "⏳";
+      const nm = String(h.name || "").trim() || "⚠️ شناسایی‌نشده";
+      const snippet = String(h.text || "").replace(/\s+/g, " ").slice(0, 40);
+      text += `${st2} ${kind} ${toJalali(String(h.created_at || "").slice(0, 10))} — ${nm}${snippet ? " («" + snippet + "»)" : ""} (ID: ${h.id})\n`;
+    }
+    if (msHw.length === 0) {
+      const hw = await getAllHomework(env.telegram_bot_db, 20);
+      hw.forEach((h) => text += `${h.score > 0 ? "✅" : h.feedback ? "💬" : "⏳"} ${toJalali(h.date)} — ${h.name} (ID: ${h.id})\n`);
+    }
     await ctx.reply(text);
   });
   bot.hears("📋 غایبین", async (ctx) => {

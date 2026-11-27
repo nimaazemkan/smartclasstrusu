@@ -1,9 +1,9 @@
 {
-  "updated": "2026-11-08",
-  "note": "ترتیب = اولویت؛ گردو (ایران/بدون VPN) اول، Render (بین‌الملل) پشتیبان",
+  "updated": "2026-12-01",
+  "note": "ترتیب = اولویت؛ azmakan.qd.je (بین‌الملل/با VPN) اول، Render پشتیبان، گردو (ایران/بدون VPN) در صورت تمدید",
   "endpoints": [
-    "https://smartclass-render-turso.gerdoo.app/school",
     "https://www.azmakan.qd.je/school",
-    "https://smartclasstrusu.onrender.com/school"
+    "https://smartclasstrusu.onrender.com/school",
+    "https://smartclass-render-turso.gerdoo.app/school"
   ]
 }

@@ -1,7 +1,8 @@
 {
   "updated": "2026-12-01",
-  "note": "ترتیب = اولویت؛ azmakan.qd.je (بین‌الملل/با VPN) اول، Render پشتیبان، گردو (ایران/بدون VPN) در صورت تمدید",
+  "note": "ترتیب = اولویت؛ Cloudflare Workers (رایگان همیشگی) اول — بقیه پشتیبان",
   "endpoints": [
+    "https://smartclass.nimaazemkan.workers.dev/school",
     "https://www.azmakan.qd.je/school",
     "https://smartclasstrusu.onrender.com/school",
     "https://smartclass-render-turso.gerdoo.app/school"

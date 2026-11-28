@@ -5061,8 +5061,29 @@ export async function aiChatComplete(env: Env, provider: string, system: string,
   return String(data?.choices?.[0]?.message?.content || "");
 }
 
+// fetch امن برای grammY: حذف agent (روی Cloudflare Workers با nodejs_compat باعث hang می‌شود)
+function scSafeFetch(input: any, init?: any): Promise<Response> {
+  try {
+    if (init && typeof init === "object") {
+      const i: any = { ...init };
+      delete i.agent;
+      return fetch(input, i);
+    }
+  } catch {}
+  return fetch(input as any, init as any);
+}
 function createBot(env: Env) {
-  const bot = new Bot(BOT_TOKEN);
+  const bot = new Bot(BOT_TOKEN, { client: { fetch: scSafeFetch } } as any);
+  // اطلاعات ربات را مستقیم تنظیم کن تا init()/getMe (که روی Workers کند/معطل می‌شود) لازم نباشد
+  bot.botInfo = {
+    id: 8896172756,
+    is_bot: true,
+    first_name: "کلاس آقای نیما آزمکان",
+    username: "MrAzmakanClass_bot",
+    can_join_groups: true,
+    can_read_all_group_messages: false,
+    supports_inline_queries: false,
+  } as any;
 
   // پاکسازی خودکار وضعیت‌های معلق در صورت جابه‌جایی بین دکمه‌های منو
   const otherStudentMenuButtons = new Set([
@@ -12400,9 +12421,11 @@ export default {
         if (handled) return new Response("ok");
       } catch (e) {}
       // همیشه 200 برگردان تا تلگرام آپدیت را دوباره نفرستد (علت تکرار پیام‌ها!)
+      // نکته: از handleUpdate مستقیم استفاده می‌شود (adapter هایی مثل std/http روی Workers گیر می‌کنند)
       try {
         const bot = createBot(env);
-        await webhookCallback(bot, "std/http")(request);
+        const upd2: any = await request.clone().json();
+        await bot.handleUpdate(upd2);
       } catch (e) {
         try { console.log("legacy-bot error (ignored):", String(e).slice(0, 120)); } catch (e2) {}
       }

@@ -78,7 +78,44 @@ export async function ensureSchoolTables(db: D1Database): Promise<void> {
   const key = db as unknown as object;
   let p = _msSchemaMemo.get(key) || _msSchemaGlobalP;
   if (!p) {
-    p = ensureSchoolTablesInner(db).catch((e: any) => {
+    p = (async () => {
+      // جمع‌آوری همه‌ی DDL و اجرای دسته‌ای (batch) — سقف subrequest در Cloudflare Workers (۵۰) را رد نکنیم
+      const collected: string[] = [];
+      const stubStmt: any = {
+        run: async () => ({ results: [], success: true, meta: { last_row_id: 0, changes: 0 } }),
+        bind: () => stubStmt,
+        first: async () => null,
+        all: async () => ({ results: [], success: true, meta: { last_row_id: 0, changes: 0 } }),
+      };
+      const collector: any = {
+        prepare: (sql: string) => {
+          collected.push(String(sql || ""));
+          return stubStmt;
+        },
+        batch: async () => [],
+      };
+      await ensureSchoolTablesInner(collector);
+      const creates = collected.filter((x) => /^\s*CREATE\s/i.test(x));
+      const rest = collected.filter((x) => !/^\s*CREATE\s/i.test(x));
+      const runAll = async (arr: string[]): Promise<void> => {
+        if (!arr.length) return;
+        if (typeof (db as any).batch === "function") {
+          await db.batch(arr.map((sql) => db.prepare(sql)));
+        } else {
+          for (const sql of arr) {
+            try {
+              await db.prepare(sql).run();
+            } catch (e) {}
+          }
+        }
+      };
+      await runAll(creates);
+      try {
+        await runAll(rest);
+      } catch (e) {
+        /* روی دیتابیس‌های بالغ، ستون‌ها از قبل وجود دارند */
+      }
+    })().catch((e: any) => {
       _msSchemaMemo.delete(key);
       _msSchemaGlobalP = null;
       throw e;

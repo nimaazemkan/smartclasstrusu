@@ -5,6 +5,7 @@
 // ============================================================================
 
 import type { D1Database } from "./turso-d1";
+import * as jalaali from "jalaali-js";
 import { tursoSyncNow } from "./turso-d1";
 import { getLiveRoomPublicStatus, getLiveRoomsStats } from "./live-class";
 
@@ -1037,6 +1038,19 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
     const isTextHw = Boolean(text && !isMenuText && (chatType === "private" || hwKeyword));
     if (isPhotoMsg || vidObj || audioObj || isTextHw) {
       try {
+        // ===== اگر فرستنده در گفت‌وگوی معلق است (ثبت تولد، پرسش هوشمند، ثبت‌نام، ارسال مدرک...) این پیام «تکلیف» نیست =====
+        {
+          const pendId = String(msg.from?.id || msg.chat?.id || "");
+          if (pendId) {
+            try {
+              const pend: any = await db
+                .prepare("SELECT key FROM bot_state WHERE key IN (?,?,?,?,?)")
+                .bind("wait_bday_" + pendId, "ai_q_" + pendId, "bcast_" + pendId, "reg_step_" + pendId, "reg_name_" + pendId)
+                .first();
+              if (pend) return false;
+            } catch {}
+          }
+        }
         // ===== شناسایی فرستنده (پیام فورواردی = فرستنده اصلی) =====
         const fwdUser: any = (msg as any).forward_from || ((msg as any).forward_origin && (msg as any).forward_origin.sender_user) || null;
         const isFwd = Boolean(fwdUser || (msg as any).forward_sender_name);
@@ -1665,6 +1679,17 @@ export async function handleMultiSchoolRequest(
       .prepare("INSERT INTO ms_students (school_id, class_id, name, student_code, parent_code, student_pin, national_id, birthday, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .bind(Number(school.id), Number(cls.id), name, studentCode, parentCode, pin, nationalId, birthday || "", nowIso())
       .run();
+    if (birthday) {
+      try {
+        const pp2 = String(birthday).split("-");
+        if (pp2.length === 3) {
+          const j2: any = (jalaali as any).toJalaali(parseInt(pp2[0]), parseInt(pp2[1]), parseInt(pp2[2]));
+          const jf2 = `${j2.jy}-${String(j2.jm).padStart(2, "0")}-${String(j2.jd).padStart(2, "0")}`;
+          const ins2: any = await db.prepare("SELECT tg_id FROM ms_students WHERE school_id = ? AND name = ? ORDER BY id DESC LIMIT 1").bind(Number(school.id), name).first();
+          if (ins2 && ins2.tg_id) await db.prepare("UPDATE students SET birthday = ? WHERE user_id = ?").bind(jf2, String(ins2.tg_id)).run();
+        }
+      } catch {}
+    }
     return jsonOut({
       ok: true,
       id: Number(r.meta?.last_row_id || 0),
@@ -2129,7 +2154,18 @@ export async function handleMultiSchoolRequest(
         if (dup) return jsonOut({ error: "این نام کاربری قبلاً ثبت شده است." }, 400);
         await db.prepare("UPDATE ms_students SET national_id = ? WHERE id = ?").bind(newUsername, Number(st.id)).run();
       }
-      if (body.birthday !== undefined) await db.prepare("UPDATE ms_students SET birthday = ? WHERE id = ?").bind(birthday, Number(st.id)).run();
+      if (body.birthday !== undefined) {
+        await db.prepare("UPDATE ms_students SET birthday = ? WHERE id = ?").bind(birthday, Number(st.id)).run();
+        try {
+          const pp = String(birthday).split("-");
+          if (pp.length === 3) {
+            const j: any = (jalaali as any).toJalaali(parseInt(pp[0]), parseInt(pp[1]), parseInt(pp[2]));
+            const jf = `${j.jy}-${String(j.jm).padStart(2, "0")}-${String(j.jd).padStart(2, "0")}`;
+            const st2: any = await db.prepare("SELECT tg_id FROM ms_students WHERE id = ?").bind(Number(st.id)).first();
+            if (st2 && st2.tg_id) await db.prepare("UPDATE students SET birthday = ? WHERE user_id = ?").bind(jf, String(st2.tg_id)).run();
+          }
+        } catch {}
+      }
       return jsonOut({ ok: true, username: newUsername || String(st.national_id || st.student_code) });
     }
     if (isAdmin) {

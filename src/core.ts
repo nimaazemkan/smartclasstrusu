@@ -98,7 +98,17 @@ async function updateScore(db: D1Database, userId: number, delta: number): Promi
 async function getStudentByName(db: D1Database, name: string): Promise<Student | null> { return await db.prepare("SELECT * FROM students WHERE name = ?").bind(name).first<Student>(); }
 async function getAllStudents(db: D1Database): Promise<Student[]> { return (await db.prepare("SELECT * FROM students WHERE name != '' ORDER BY score DESC").all<Student>()).results; }
 async function resetScores(db: D1Database) { await db.prepare("UPDATE students SET score = 0, level = 1").run(); }
-async function setBirthday(db: D1Database, userId: number, birthday: string) { await db.prepare("UPDATE students SET birthday = ? WHERE user_id = ?").bind(birthday, userId).run(); }
+async function setBirthday(db: D1Database, userId: number, birthday: string) {
+  await db.prepare("UPDATE students SET birthday = ? WHERE user_id = ?").bind(birthday, userId).run();
+  try {
+    const p = birthday.split("-");
+    if (p.length === 3) {
+      const g: any = (jalaali as any).toGregorian(parseInt(p[0]), parseInt(p[1]), parseInt(p[2]));
+      const iso = `${g.gy}-${String(g.gm).padStart(2, "0")}-${String(g.gd).padStart(2, "0")}`;
+      await db.prepare("UPDATE ms_students SET birthday = ? WHERE tg_id = ?").bind(iso, String(userId)).run();
+    }
+  } catch {}
+}
 async function setParent(db: D1Database, userId: number, parentChatId: number) { await db.prepare("UPDATE students SET parent_chat_id = ? WHERE user_id = ?").bind(parentChatId, userId).run(); }
 async function updateLevel(db: D1Database, userId: number): Promise<number> {
   const student = await getStudent(db, userId); if (!student) return 1;
@@ -848,6 +858,21 @@ async function broadcastToAll(ctx: any, env: Env, bot: Bot, content: any): Promi
 }
 
 // ==================== کیبوردها ====================
+async function isSchoolAdmin(db: D1Database, uid?: number): Promise<boolean> {
+  if (!uid) return false;
+  if (uid === TEACHER_ID) return true;
+  try {
+    const r = await db.prepare("SELECT id FROM schools WHERE admin_tg_id = ?").bind(String(uid)).first();
+    return Boolean(r);
+  } catch { return false; }
+}
+function adminKeyboard(): Keyboard {
+  return new Keyboard()
+    .text("📊 آمار مدرسه").text("🏫 کلاس‌ها").row()
+    .text("📋 لیست").text("🎂 تولدها").row()
+    .text("🏆 رتبه‌بندی").text("📣 ارسال همگانی").row()
+    .text("👨‍🏫 منوی معلم").resized().persistent();
+}
 function teacherKeyboard(): Keyboard {
   return new Keyboard()
     .text("❓ پرسش و پاسخ").text("👨‍🏫 ابزارهای هوشمند کلاس").row()
@@ -860,7 +885,8 @@ function teacherKeyboard(): Keyboard {
     .text("🤖 کوییز AI").text("📝 کوییز چندتایی").row()
     .text("📄 کوییز از PDF/متن").text("🎰 قرعه‌کشی").row()
     .text("📣 ارسال همگانی").text("💡 انگیزشی").row()
-    .text("♻️ ریست").text("📖 راهنما").resized().persistent();
+    .text("🏫 پنل مدیر").text("♻️ ریست").row()
+    .text("📖 راهنما").resized().persistent();
 }
 function studentKeyboard(): Keyboard {
   return new Keyboard()
@@ -5067,6 +5093,10 @@ function scSafeFetch(input: any, init?: any): Promise<Response> {
     if (init && typeof init === "object") {
       const i: any = { ...init };
       delete i.agent;
+      // Workers نوع signal غیراستاندارد grammY را رد می‌کند (Incorrect type for 'signal')
+      try {
+        if (i.signal && !(i.signal instanceof AbortSignal)) delete i.signal;
+      } catch { delete i.signal; }
       return fetch(input, i);
     }
   } catch {}
@@ -5105,6 +5135,29 @@ function createBot(env: Env) {
     await ensureExtraTables(env.telegram_bot_db);
     const uid = ctx.from?.id;
     const txt = ctx.message?.text;
+    // ===== بارگذاری وضعیت‌های ماندگار (Cloudflare Workers حافظه‌ی بین‌پیامی ندارد) =====
+    if (uid) {
+      try {
+        const rows: any = await env.telegram_bot_db
+          .prepare("SELECT key, value FROM bot_state WHERE key IN (?,?,?,?,?)")
+          .bind("ai_q_" + uid, "bcast_" + uid, "wait_bday_" + uid, "reg_step_" + uid, "reg_name_" + uid)
+          .all();
+        const st: Record<string, string> = {};
+        for (const r of ((rows.results || []) as any[])) st[String(r.key)] = String(r.value || "");
+        (ctx as any).__st = {
+          ai_q: st["ai_q_" + uid] || "", bcast: st["bcast_" + uid] || "",
+          wait_bday: st["wait_bday_" + uid] || "", reg_step: st["reg_step_" + uid] || "", reg_name: st["reg_name_" + uid] || "",
+        };
+        waitingAiQuestion[uid] = Boolean(st["ai_q_" + uid]);
+        waitingBroadcast[uid] = Boolean(st["bcast_" + uid]);
+        (globalThis as any).waitingBirthday = (globalThis as any).waitingBirthday || {};
+        (globalThis as any).waitingBirthday[uid] = Boolean(st["wait_bday_" + uid]);
+        (globalThis as any).regStep = (globalThis as any).regStep || {};
+        if (st["reg_step_" + uid]) (globalThis as any).regStep[uid] = st["reg_step_" + uid]; else delete (globalThis as any).regStep[uid];
+        (globalThis as any).tempName = (globalThis as any).tempName || {};
+        if (st["reg_name_" + uid]) (globalThis as any).tempName[uid] = st["reg_name_" + uid]; else delete (globalThis as any).tempName[uid];
+      } catch {}
+    }
     if (uid && txt) {
       if (uid !== TEACHER_ID && (otherStudentMenuButtons.has(txt) || txt === "/start" || txt === "🎯 ماموریت روز")) {
         if (txt !== "🎯 ماموریت روز") await deleteBotState(env.telegram_bot_db, `mission_wait_${uid}`);
@@ -5127,6 +5180,24 @@ function createBot(env: Env) {
       }
     }
     await next();
+    // ===== ذخیره‌ی وضعیت‌های ماندگار (فقط در صورت تغییر) =====
+    if (uid) {
+      try {
+        const pre: any = (ctx as any).__st || {};
+        const flag = async (name: string, cur: any, had: any) => {
+          const c = cur ? String(cur === true ? "1" : cur) : "";
+          const h = had ? String(had) : "";
+          if (c === h) return;
+          if (cur) await setBotState(env.telegram_bot_db, name, String(cur === true ? "1" : cur));
+          else await deleteBotState(env.telegram_bot_db, name);
+        };
+        await flag("ai_q_" + uid, Boolean(waitingAiQuestion[uid]), pre.ai_q);
+        await flag("bcast_" + uid, Boolean(waitingBroadcast[uid]), pre.bcast);
+        await flag("wait_bday_" + uid, Boolean((globalThis as any).waitingBirthday?.[uid]), pre.wait_bday);
+        await flag("reg_step_" + uid, (globalThis as any).regStep?.[uid] || "", pre.reg_step);
+        await flag("reg_name_" + uid, (globalThis as any).tempName?.[uid] || "", pre.reg_name);
+      } catch {}
+    }
   });
 
   bot.command("start", async (ctx) => {
@@ -5387,8 +5458,86 @@ function createBot(env: Env) {
   });
 
   // ------------------- دکمه‌های معلم -------------------
+  // ========== 🏫 پنل مدیر مدرسه ==========
+  bot.hears("🏫 پنل مدیر", async (ctx) => {
+    if (!(await isSchoolAdmin(env.telegram_bot_db, ctx.from?.id))) return;
+    await ctx.reply("🏫 *پنل مدیر مدرسه*\n\nابزارهای مدیریتی:", { parse_mode: "Markdown", reply_markup: adminKeyboard() });
+  });
+  bot.hears("👨‍🏫 منوی معلم", async (ctx) => {
+    if (!(await isSchoolAdmin(env.telegram_bot_db, ctx.from?.id))) return;
+    await ctx.reply("👨‍🏫 منوی معلم:", { reply_markup: teacherKeyboard() });
+  });
+  bot.hears("📊 آمار مدرسه", async (ctx) => {
+    const uid = ctx.from?.id;
+    if (!(await isSchoolAdmin(env.telegram_bot_db, uid))) return;
+    let schoolId = 0;
+    try {
+      const t: any = await env.telegram_bot_db.prepare("SELECT school_id FROM ms_teachers WHERE tg_id = ?").bind(String(uid || "")).first();
+      if (t && t.school_id) schoolId = Number(t.school_id);
+    } catch {}
+    if (!schoolId) {
+      try {
+        const sc: any = await env.telegram_bot_db.prepare("SELECT id FROM schools WHERE admin_tg_id = ?").bind(String(uid || "")).first();
+        if (sc && sc.id) schoolId = Number(sc.id);
+      } catch {}
+    }
+    const where = schoolId ? " WHERE school_id = " + schoolId : "";
+    const cnt = async (sql: string): Promise<number> => {
+      try { const r: any = await env.telegram_bot_db.prepare(sql).first(); return Number((r && (r.c ?? r.n)) || 0); } catch { return 0; }
+    };
+    const nStu = await cnt("SELECT COUNT(*) c FROM ms_students" + where);
+    const nTea = await cnt("SELECT COUNT(*) c FROM ms_teachers" + where);
+    const nCls = await cnt("SELECT COUNT(*) c FROM ms_classes" + where);
+    const today = new Date().toISOString().slice(0, 10);
+    const nPres = await cnt("SELECT COUNT(*) c FROM ms_attendance" + (where ? where + " AND" : " WHERE") + " date = '" + today + "' AND status = 'present'");
+    const nPend = await cnt("SELECT COUNT(*) c FROM ms_submissions" + (where ? where + " AND" : " WHERE") + " status = 'pending'");
+    let top = "";
+    try {
+      const r: any = await env.telegram_bot_db
+        .prepare("SELECT s.name name, COALESCE(SUM(p.delta),0) tot FROM ms_students s LEFT JOIN ms_points p ON p.student_id = s.id" + (schoolId ? " WHERE s.school_id = " + schoolId : "") + " GROUP BY s.id ORDER BY tot DESC LIMIT 1")
+        .first();
+      if (r && r.name) top = `\n🥇 دانش‌آموز برتر: ${r.name} (${r.tot} امتیاز)`;
+    } catch {}
+    await ctx.reply(
+      "📊 *آمار مدرسه*\n\n" +
+      `🎓 دانش‌آموزان: ${nStu}\n👨‍🏫 معلم‌ها: ${nTea}\n🏫 کلاس‌ها: ${nCls}\n` +
+      `✅ حاضر امروز: ${nPres}\n📥 تکالیف در انتظار تأیید: ${nPend}${top}`,
+      { parse_mode: "Markdown" }
+    );
+  });
+  bot.hears("🏫 کلاس‌ها", async (ctx) => {
+    const uid = ctx.from?.id;
+    if (!(await isSchoolAdmin(env.telegram_bot_db, uid))) return;
+    let schoolId = 0;
+    try {
+      const t: any = await env.telegram_bot_db.prepare("SELECT school_id FROM ms_teachers WHERE tg_id = ?").bind(String(uid || "")).first();
+      if (t && t.school_id) schoolId = Number(t.school_id);
+    } catch {}
+    if (!schoolId) {
+      try {
+        const sc: any = await env.telegram_bot_db.prepare("SELECT id FROM schools WHERE admin_tg_id = ?").bind(String(uid || "")).first();
+        if (sc && sc.id) schoolId = Number(sc.id);
+      } catch {}
+    }
+    try {
+      const rows: any = await env.telegram_bot_db
+        .prepare(
+          "SELECT c.id id, c.name name, c.grade grade, COUNT(s.id) n, COALESCE(AVG(s2.tot),0) avgp FROM ms_classes c LEFT JOIN ms_students s ON s.class_id = c.id LEFT JOIN (SELECT student_id, SUM(delta) tot FROM ms_points GROUP BY student_id) s2 ON s2.student_id = s.id" +
+            (schoolId ? " WHERE c.school_id = " + schoolId : "") +
+            " GROUP BY c.id ORDER BY c.id"
+        )
+        .all();
+      const rs = (rows.results || []) as any[];
+      if (!rs.length) return void (await ctx.reply("هنوز کلاسی ثبت نشده است."));
+      let text = "🏫 کلاس‌ها:\n\n";
+      for (const r of rs) text += `• ${r.name || ("کلاس " + r.id)}${r.grade ? " (" + r.grade + ")" : ""} — ${r.n} دانش‌آموز — میانگین ${Number(r.avgp || 0).toFixed(1)} امتیاز\n`;
+      await ctx.reply(text);
+    } catch (e) {
+      await ctx.reply("خطا در دریافت کلاس‌ها.");
+    }
+  });
   bot.hears("📋 لیست", async (ctx) => {
-    if (ctx.from?.id !== TEACHER_ID) return;
+    if (!(await isSchoolAdmin(env.telegram_bot_db, ctx.from?.id))) return;
     // لیست دانش‌آموزان مدرسه‌ی همین معلم (مرتب از بیشترین امتیاز) با دکمه‌های سریع امتیاز (⭐ +۱ / 🔻 −۱)
     let schoolFilter = 0;
     try {
@@ -5427,7 +5576,7 @@ function createBot(env: Env) {
     await ctx.reply(text);
   });
   bot.hears("🏆 رتبه‌بندی", async (ctx) => {
-    if (ctx.from?.id !== TEACHER_ID) return;
+    if (!(await isSchoolAdmin(env.telegram_bot_db, ctx.from?.id))) return;
     const all = await getAllStudents(env.telegram_bot_db); const medals = ["🥇", "🥈", "🥉"];
     let text = "🏆 رتبه‌بندی:\n\n"; all.forEach((s, i) => text += `${i < 3 ? medals[i] : `${i + 1}.`} ${s.name}: ${s.score}\n`);
     await ctx.reply(text);
@@ -5494,9 +5643,21 @@ function createBot(env: Env) {
     await ctx.replyWithPhoto(buildStreakChart(all), { caption: "🔥 استریک‌ها" });
   });
   bot.hears("🎂 تولدها", async (ctx) => {
-    if (ctx.from?.id !== TEACHER_ID) return;
+    if (!(await isSchoolAdmin(env.telegram_bot_db, ctx.from?.id))) return;
     const all = await getAllStudents(env.telegram_bot_db); const withB = all.filter(s => s.birthday);
+    const seen = new Set(withB.map((s: any) => String(s.user_id)));
     let text = "🎂 تولدها:\n\n"; withB.forEach(s => text += `• ${s.name}: ${formatJalaliBirthday(s.birthday)}${isBirthdayToday(s.birthday) ? " 🎉 امروز!" : ""}\n`);
+    try {
+      const msr: any = await env.telegram_bot_db.prepare("SELECT name, birthday, tg_id FROM ms_students WHERE birthday IS NOT NULL AND birthday != ''").all();
+      for (const r of ((msr.results || []) as any[])) {
+        if (seen.has(String(r.tg_id || ""))) continue;
+        const b = String(r.birthday || ""); const pp = b.split("-");
+        if (pp.length !== 3) continue;
+        const j: any = (jalaali as any).toJalaali(parseInt(pp[0]), parseInt(pp[1]), parseInt(pp[2]));
+        const jf = `${j.jy}-${String(j.jm).padStart(2, "0")}-${String(j.jd).padStart(2, "0")}`;
+        text += `• ${r.name}: ${formatJalaliBirthday(jf)}${isBirthdayToday(jf) ? " 🎉 امروز!" : ""}\n`;
+      }
+    } catch {}
     await ctx.reply(text);
   });
   bot.hears("📊 گزارش هفتگی", async (ctx) => {
@@ -5663,7 +5824,7 @@ function createBot(env: Env) {
     await ctx.reply("💡 /motivate متن پیام");
   });
   bot.hears("📣 ارسال همگانی", async (ctx) => {
-    if (ctx.from?.id !== TEACHER_ID) return;
+    if (!(await isSchoolAdmin(env.telegram_bot_db, ctx.from?.id))) return;
     await ctx.reply("📢 محتوای خود را بفرستید (متن، عکس، ویدیو...):\nبرای لغو /cancel");
     waitingBroadcast[TEACHER_ID] = true;
   });

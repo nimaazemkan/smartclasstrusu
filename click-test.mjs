@@ -149,6 +149,17 @@ await ms("/api/ms/teacher/deadlines", { method: "POST", token: teacherTok, body:
 await ms("/api/ms/edu/messages", { method: "POST", token: studentTok, body: { text: "سلام معلم" } });
 await ms("/api/ms/edu/muddy", { method: "POST", token: studentTok, body: { topic: "مبحث گنگ" } });
 console.log("  seed done — school", SCHOOL_CODE, "classes", CLASS_A, CLASS_B);
+// seed آزمون برای تست کلیک
+let rQ = await ms("/api/ms/teacher/questions", { method: "POST", token: teacherTok, body: { qtype: "mcq", text: "۲+۲ چند است؟", options: ["3", "4", "5", "6"], answer: 1, subject: "ریاضی" } });
+const QMC = rQ.data.id;
+rQ = await ms("/api/ms/teacher/questions", { method: "POST", token: teacherTok, body: { qtype: "tf", text: "عدد ۷ اول است.", answer: "true", subject: "ریاضی" } });
+const QTF = rQ.data.id;
+rQ = await ms("/api/ms/teacher/questions", { method: "POST", token: teacherTok, body: { qtype: "text", text: "آزمایش کن و توضیح بده", subject: "علوم" } });
+const QTX = rQ.data.id;
+rQ = await ms("/api/ms/teacher/exams", { method: "POST", token: teacherTok, body: { classId: CLASS_A, title: "آزمون کلیک", subject: "ریاضی", durationMin: 10, questionIds: [QMC, QTF, QTX] } });
+const EXAM_ID = rQ.data.id;
+await ms("/api/ms/teacher/exams/publish", { method: "POST", token: teacherTok, body: { examId: EXAM_ID, open: true } });
+console.log("  exam seed done — exam", EXAM_ID);
 
 // ==================== Client VM ====================
 const html = buildSchoolHtml();
@@ -483,12 +494,12 @@ async function runRole(role, sessionObj, tabs, deepTabs) {
 
 // ==================== اجرا برای همه نقش‌ها ====================
 const STUDENT_TABS = ["home", "ai", "lab", "quiz", "history", "pass"];
-const STUDENT_DEEP = ["report", "hw", "mission", "board", "shop", "library", "msg", "puzzle", "muddy", "certs", "announce", "classchat"];
+const STUDENT_DEEP = ["report", "hw", "mission", "board", "shop", "library", "msg", "puzzle", "muddy", "certs", "announce", "classchat", "exams", "books"];
 const PARENT_TABS = ["report", "att", "certs", "chat", "pass"];
 const TEACHER_TABS = ["dash", "inbox", "att", "ai", "class", "pchat", "pass"];
-const TEACHER_DEEP = ["hw", "grades", "deadlines", "shopm", "libm", "announce", "classchat"];
+const TEACHER_DEEP = ["hw", "grades", "deadlines", "shopm", "libm", "announce", "classchat", "exams", "qbank", "booksm"];
 const ADMIN_TABS = ["dash", "live", "inbox", "att", "ai", "class", "pchat", "admin", "pass"];
-const ADMIN_DEEP = ["home", "classes", "teachers", "students", "reports", "settings", "announce", "hw", "grades", "deadlines", "shopm", "libm", "classchat"];
+const ADMIN_DEEP = ["home", "classes", "teachers", "students", "reports", "settings", "announce", "hw", "grades", "deadlines", "shopm", "libm", "classchat", "exams", "qbank"];
 const SUPER_TABS = ["home", "schools", "announce"];
 
 await runRole("login", null, [], []);
@@ -497,6 +508,72 @@ await runRole("parent", parentSession, PARENT_TABS, []);
 await runRole("teacher", teacherSession, TEACHER_TABS, TEACHER_DEEP);
 await runRole("admin", adminSession, ADMIN_TABS, ADMIN_DEEP);
 await runRole("super", { token: superTok, role: "super", name: "سوپر", schoolId: 0 }, SUPER_TABS, []);
+
+// ==================== 📝 آزمون آنلاین: جریان کامل UI ====================
+{
+  console.log("\n== آزمون آنلاین: جریان کامل UI ==");
+  // قطعی‌سازی وضعیت: فعال‌سازی مدرسه (کلیک‌های عمومی ممکن است تعلیق زده باشند) + بازگشایی آزمون
+  await ms("/api/ms/super/schools/update", { method: "POST", token: superTok, body: { id: adminSession.schoolId, active: true } });
+  await ms("/api/ms/teacher/exams/publish", { method: "POST", token: teacherTok, body: { examId: EXAM_ID, open: true } });
+  // معلم: صفحه آزمون‌ها + بانک سوال + نتایج
+  currentToken = teacherSession.token;
+  const ctx = buildContext(teacherSession, { classId: CLASS_A });
+  runScripts(ctx);
+  await flush();
+  vm.runInContext("goTab('exams');", ctx);
+  await flush();
+  const th = renderState(ctx);
+  ok(th.includes("آزمون کلیک") && th.includes("ex_title"), "exam/teacher: لیست آزمون + فرم ساخت دیده می‌شود");
+  vm.runInContext("goTab('qbank');", ctx);
+  await flush();
+  const qh = renderState(ctx);
+  ok(qh.includes("qb_text") && qh.includes("۲+۲"), "exam/teacher: بانک سوال با فرم و سوال‌ها دیده می‌شود");
+  vm.runInContext("qTypeChanged('tf');", ctx);
+  await flush();
+  ok(true, "exam/teacher: تغییر نوع سوال بی‌خطا انجام شد");
+  vm.runInContext("examResultsOpen(" + EXAM_ID + ");", ctx);
+  await flush();
+  const rh = renderState(ctx);
+  ok(rh.includes("نتایج آزمون") && rh.includes("تحلیل سوال"), "exam/teacher: صفحه نتایج و تحلیل سوال‌ها رندر شد");
+
+  // دانش‌آموز: شروع → آزمون → ثبت
+  currentToken = studentSession.token;
+  const sctx = buildContext(studentSession, { classId: CLASS_A });
+  sctx.confirm = () => true;
+  runScripts(sctx);
+  await flush();
+  vm.runInContext("goTab('exams');", sctx);
+  await flush();
+  const se = renderState(sctx);
+  ok(se.includes("آزمون کلیک") && se.includes("examStart("), "exam/student: آزمون منتشرشده با دکمه شروع دیده می‌شود");
+  vm.runInContext("examStart(" + EXAM_ID + ");", sctx);
+  await flush(); await flush();
+  const take = renderState(sctx);
+  ok(take.includes("exam_clock") && take.includes("qq_"), "exam/student: صفحه آزمون با تایمر و سوالات باز شد");
+  ok(!take.includes("پاسخ درست") && !take.includes("گزینه‌ی "), "exam/student: پاسخ‌های درست لو نمی‌رود");
+  vm.runInContext("window._examState.questions.forEach(function(q){ if (q.qtype === 'text') { var el = document.getElementById('qt_' + q.id); el.value = 'پاسخ تشریحی تست'; } });", sctx);
+  vm.runInContext("examSubmit(true);", sctx);
+  await flush(); await flush();
+  const res = renderState(sctx);
+  ok(res.includes("نتیجه‌ی آزمون") && res.includes("در انتظار تصحیح"), "exam/student: بعد از ثبت، صفحه نتیجه با وضعیت تشریحی نمایش داده شد");
+  vm.runInContext("window._examDoneId = " + EXAM_ID + ";goTab('examresult');", sctx);
+  await flush();
+  ok(renderState(sctx).includes("نمره‌ی شما"), "exam/student: بازگشت به نتیجه بی‌خطا است");
+
+  // معلم: تصحیح تشریحی
+  currentToken = teacherSession.token;
+  const tctx = buildContext(teacherSession, { classId: CLASS_A });
+  runScripts(tctx);
+  await flush();
+  vm.runInContext("examResultsOpen(" + EXAM_ID + ");", tctx);
+  await flush();
+  const rh2 = renderState(tctx);
+  ok(rh2.includes("gt_"), "exam/teacher: فیلد نمره‌ی تشریحی در نتایج هست");
+  vm.runInContext("examGradeSave(" + (ST1.id || 0) + ");", tctx);
+  await flush(); await flush();
+  const rh3 = renderState(tctx);
+  ok(rh3.includes("تصحیح‌شده") || rh3.includes("کارنامه"), "exam/teacher: تصحیح تشریحی بدون خطا ثبت و صفحه تازه شد");
+}
 
 // ==================== کلاس زنده: رفع صفحه سیاه (کاشی‌های ویدیو + دکمه صدا) ====================
 {

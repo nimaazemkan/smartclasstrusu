@@ -5452,18 +5452,16 @@ function createBot(env: Env) {
     if (!student?.name) return void (await ctx.reply("اول ثبت‌نام کن."));
     await ensureExtraTables(env.telegram_bot_db);
     const cred = await ensureStudentAppCredentials(env.telegram_bot_db, userId);
-    const appUrl = env.PUBLIC_APP_URL || `https://smartclass.vercel.app/app`;
-    const legacyLink = `https://class-dashboard1.pages.dev/student.html?id=${userId}`;
+    const appUrl = env.PUBLIC_APP_URL || `https://smartclass.nimaazemkan.workers.dev/school`;
     await ctx.reply(
-      `📱 *اپلیکیشن و پنل هوشمند کلاس (اندروید و وب)*\n\n` +
-      `🔗 *لینک ورود مستقیم به اپ:*\n${appUrl}\n\n` +
+      `📱 *پنل هوشمند مدرسه — «شبکه مدارس هوشمند» (اندروید و وب)*\n\n` +
+      `🔗 *لینک ورود مستقیم:*\n${appUrl}\n\n` +
       `🎒 *اطلاعات ورود پنل دانش‌آموز:*\n` +
       `• کد دانش‌آموزی: \`${cred.student_code}\`\n` +
       `• رمز عبور: \`${cred.student_pin}\`\n\n` +
       `👪 *کد اختصاصی ورود پنل والدین:*\n` +
       `• کد اولیا: \`${cred.parent_code}\`\n` +
-      `_(این کد ۶ رقمی را به پدر یا مادرت بده تا کارنامه و وضعیت درسی‌ات را در اپلیکیشن ببینند)_\n\n` +
-      `🖥 داشبورد وب قبلی:\n${legacyLink}`,
+      `_(این کد ۶ رقمی را به پدر یا مادرت بده تا کارنامه و وضعیت درسی‌ات را در همان پنل ببینند)_`,
       { parse_mode: "Markdown" }
     );
   });
@@ -6964,9 +6962,9 @@ function createBot(env: Env) {
       const students = await getAllStudents(env.telegram_bot_db);
       await ctx.answerCallbackQuery({ text: "📱 کدهای اپلیکیشن" });
       let msg =
-        `📱 *اپلیکیشن ۳ پنله اندروید و وب کلاس*\n` +
-        `🔗 لینک وب‌اپ بدون فیلتر: ${env.PUBLIC_APP_URL || "https://smartclass.vercel.app/app"}\n` +
-        `👨‍🏫 رمز ورود پنل معلم: \`${PANEL_PASSWORD}\`\n` +
+        `📱 *پنل هوشمند مدرسه — «شبکه مدارس هوشمند» (اندروید و وب)*\n` +
+        `🔗 لینک ورود بدون فیلتر: ${env.PUBLIC_APP_URL || "https://smartclass.nimaazemkan.workers.dev/school"}\n` +
+        `👨‍🏫 ورود معلم: نام کاربری \`nimaazemkan\` · رمز عبور \`1234\`\n` +
         `──────────────────\n`;
       if (students.length === 0) {
         msg += "هنوز دانش‌آموزی ثبت‌نام نکرده است.";
@@ -8741,7 +8739,7 @@ function buildManifestJson(): string {
       name: "کلاس هوشمند — نیما آزمکان",
       short_name: "کلاس هوشمند",
       description: "اپلیکیشن هوشمند مدیریت کلاس، کارگاه یادگیری و کارنامه اولیا",
-      start_url: "/app",
+      start_url: "/school",
       display: "standalone",
       dir: "rtl",
       lang: "fa",
@@ -10737,7 +10735,7 @@ function buildAppHtml(defaultApiBase: string = ""): string {
     }
 
     function copyLoginCard(name, scode, spin, pcode) {
-      const txt = "🎓 کارت ورود به اپلیکیشن «کلاس هوشمند»\\n👤 دانش‌آموز: " + name + "\\n\\n🎒 کد ورود دانش‌آموز: " + scode + "\\n🔑 رمز عبور: " + spin + "\\n\\n👪 کد اختصاصی پنل والدین: " + pcode + "\\n🌐 آدرس وب‌اپ: " + (getApiBase() || window.location.origin) + "/app";
+      const txt = "🎓 کارت ورود به اپلیکیشن «کلاس هوشمند»\\n👤 دانش‌آموز: " + name + "\\n\\n🎒 کد ورود دانش‌آموز: " + scode + "\\n🔑 رمز عبور: " + spin + "\\n\\n👪 کد اختصاصی پنل والدین: " + pcode + "\\n🌐 آدرس پنل: " + (getApiBase() || window.location.origin) + "/school";
       if (navigator.clipboard) navigator.clipboard.writeText(txt);
       showToast("📋 کارت ورود «" + name + "» کپی شد!");
     }
@@ -11287,11 +11285,9 @@ async function handleAppRequest(
     return new Response(null, { headers: CORS_HEADERS });
   }
 
-  // ۱. فایل‌های وب‌اپلیکیشن قابل نصب (PWA برای آیفون، اندروید و مرورگر)
+  // ۱. پنل قدیمی /app حذف شد — همه‌ی کاربران فقط از «شبکه مدارس هوشمند» (/school) استفاده می‌کنند
   if (path === "/app" || path === "/app/") {
-    return new Response(buildAppHtml(""), {
-      headers: { "Content-Type": "text/html; charset=utf-8" },
-    });
+    return new Response(null, { status: 302, headers: { Location: "/school" + (url.search || "") } });
   }
 
   // ۱-ب. سامانه چندمدرسه‌ای «شبکه مدارس هوشمند» (/school)
@@ -12610,7 +12606,7 @@ export default {
       }
       return new Response("ok");
     }
-    if (url.pathname === "/") return new Response(buildAppHtml(""), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    if (url.pathname === "/") return new Response(null, { status: 302, headers: { Location: "/school" } });
     return new Response("Not Found", { status: 404 });
   },
 

@@ -153,7 +153,7 @@ const SCHOOL_JS = String.raw`
         if (res.status === 401 && session && path !== "/api/ms/login" && path.indexOf("/password") === -1) {
           logout();
         }
-        throw new Error((data && data.error) || ("خطای ارتباط (" + res.status + ")"));
+        throw new Error((data && data.error) ? (data.detail ? data.error + ": " + data.detail : data.error) : ("خطای ارتباط (" + res.status + ")"));
       }
       return data;
     }

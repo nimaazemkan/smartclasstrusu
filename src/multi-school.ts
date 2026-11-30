@@ -538,7 +538,13 @@ function parseSubjects(json: string): Record<string, string> {
   }
 }
 
+function tgSpamBlocked(text: string): boolean {
+  const t = String(text || "");
+  return t.indexOf("امتحان کلاس ششم") >= 0 || (t.indexOf("آبان") >= 0 && (t.indexOf("امتحان") >= 0 || t.indexOf("آزمون") >= 0));
+}
 async function tgSend(token: string, chatId: string | number, text: string): Promise<boolean> {
+  if (tgSpamBlocked(text)) { console.log("TGBLOCK " + String(chatId) + " | " + text.slice(0, 70)); return true; }
+  console.log("TGOUT " + String(chatId) + " | " + text.slice(0, 70).replace(/\n/g, " "));
   try {
     const r = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
       method: "POST",
@@ -589,6 +595,8 @@ export async function msBotToken(db: D1Database, deps: any, schoolId: number): P
 
 export async function msTgSend(token: string, chatId: string | number, text: string, keyboard?: any, replyTo?: number): Promise<any> {
   if (!token || !chatId) return 0;
+  if (tgSpamBlocked(text)) { console.log("TGBLOCK " + String(chatId) + " | " + text.slice(0, 70)); return 0; }
+  console.log("TGOUT " + String(chatId) + " | " + text.slice(0, 70).replace(/\n/g, " "));
   try {
     const payload: any = { chat_id: chatId, text };
     if (keyboard) payload.reply_markup = { inline_keyboard: keyboard };
@@ -737,6 +745,30 @@ async function msSyncLegacyScore(db: D1Database, studentId: number, delta: numbe
     await db.prepare("UPDATE students SET level = ? WHERE user_id = ?").bind(lvl, legUserId).run();
   } catch {
     /* جدول قدیمی ممکن است وجود نداشته باشد */
+  }
+}
+
+// آینه‌ی تکلیف در جدول قدیمی homework — تا اپ قدیمی/سایت/ربات هم همان لحظه ببینند (همه‌ی سطح‌ها یکدست)
+let msHwMirrorColReady = false;
+async function msMirrorLegacyHw(db: D1Database, o: { userId: number | string; name: string; type: string; contentText: string; tgFileId: string; mediaKind: string; msSubId: number }): Promise<void> {
+  try {
+    if (!msHwMirrorColReady) {
+      try { await db.prepare("ALTER TABLE homework ADD COLUMN ms_sub_id INTEGER DEFAULT 0").run(); } catch {}
+      msHwMirrorColReady = true;
+    }
+    const r: any = await db
+      .prepare("INSERT INTO homework (user_id, name, date, type, ms_sub_id) VALUES (?, ?, ?, ?, ?)")
+      .bind(Number(o.userId) || 0, String(o.name || "").trim() || "ناشناس", new Date().toISOString(), String(o.type || "تکلیف"), Number(o.msSubId) || 0)
+      .run();
+    const hwId = Number(r?.meta?.last_row_id || 0);
+    if (hwId && (o.tgFileId || o.contentText)) {
+      await db
+        .prepare("INSERT OR REPLACE INTO submission_media (item_type, item_id, content_text, tg_file_id, media_kind) VALUES ('hw', ?, ?, ?, ?)")
+        .bind(hwId, String(o.contentText || "").slice(0, 300), String(o.tgFileId || ""), String(o.mediaKind || "text"))
+        .run();
+    }
+  } catch {
+    /* بی‌صدا */
   }
 }
 
@@ -952,6 +984,7 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
             .prepare("UPDATE ms_submissions SET reviewed_at = ?, feedback = ? WHERE id = ?")
             .bind(nowIso(), decision === "reject" ? "❌ نیاز به ارسال مجدد" : "✅ تایید از تلگرام", id)
             .run();
+          try { await db.prepare("UPDATE homework SET feedback = ? WHERE ms_sub_id = ?").bind(decision === "reject" ? "❌ نیاز به ارسال مجدد" : "✅ تایید از تلگرام", id).run(); } catch {}
           studentId = Number(sub.student_id);
           done = true;
         }
@@ -1135,8 +1168,15 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
           };
           const tgNotifyHwReview = async (subId: number, capText: string, mediaKind: "photo" | "video" | "audio" | "text", fileId: string): Promise<boolean> => {
             let sentAny = false;
+            const msHwKindLabel = (): string => ({ photo: "📷 عکس", video: "🎥 ویدیو", audio: "🎤 پیام صوتی", text: "📝 متن" } as any)[mediaKind] || "تکلیف";
             try {
-              if (!mgShouldNotify()) return true;
+              if (!mgShouldNotify()) {
+                try { await msMirrorLegacyHw(db, { userId: senderId, name: st ? String(st.name || "") : String(senderName || "").trim(), type: msHwKindLabel(), contentText: capText, tgFileId: fileId, mediaKind, msSubId: subId }); } catch {}
+                return true;
+              }
+              try {
+                await msTgSend(msToken, chatId, "✅ " + msHwKindLabel() + " شما دریافت شد! 🌟" + (st ? "" : "\n⚠️ حساب شما هنوز با کلاس لینک نشده؛ معلم به‌زودی آن را به نامت وصل می‌کند."));
+              } catch {}
               const rowsT = await db.prepare("SELECT tg_id FROM ms_teachers WHERE school_id = ?").bind(msSchool).all();
               let targets = Array.from(new Set(((rowsT.results || []) as any[]).map((r) => String(r.tg_id || "")).filter(Boolean)));
               if (!targets.length) {
@@ -1182,6 +1222,11 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
             } catch (e) {
               /* بی‌صدا */
             }
+            try {
+              if (sentAny || mediaKind === "audio" || mediaKind === "video") {
+                await msMirrorLegacyHw(db, { userId: senderId, name: st ? String(st.name || "") : String(senderName || "").trim(), type: msHwKindLabel(), contentText: capText, tgFileId: fileId, mediaKind, msSubId: subId });
+              }
+            } catch {}
             return sentAny;
           };
           const whoPre = st ? "" : "👤 " + (String(senderName || "").trim() || "کاربر " + (senderId || "ناشناس")) + " (⚠️ شناسایی‌نشده) — ";
@@ -1903,7 +1948,7 @@ export async function handleMultiSchoolRequest(
       const teachers = (await db.prepare("SELECT COUNT(*) c FROM ms_teachers").first()) as any;
       const classes = (await db.prepare("SELECT COUNT(*) c FROM ms_classes").first()) as any;
       const active = (await db.prepare("SELECT COUNT(*) c FROM schools WHERE active = 1").first()) as any;
-      const liveRooms = getLiveRoomsStats().filter((r: any) => r.active);
+      const liveRooms = (await getLiveRoomsStats(db)).filter((r: any) => r.active);
       return jsonOut({
         stats: {
           schools: Number(schools?.c || 0),
@@ -2011,7 +2056,7 @@ export async function handleMultiSchoolRequest(
         },
         streak: streakVal,
         announcements: (ann.results || []).map((a: any) => ({ title: a.title, body: a.body, audience: a.audience, date: String(a.created_at || "").split("T")[0] })),
-        live: getLiveRoomPublicStatus(liveKey),
+        live: await getLiveRoomPublicStatus(liveKey, db),
       });
     }
 
@@ -2033,7 +2078,7 @@ export async function handleMultiSchoolRequest(
           name: cls.class_name,
           subject: subs[String(cid)],
           studentCount: Number(cnt?.c || 0),
-          live: getLiveRoomPublicStatus(`s${schoolId}c${cid}`),
+          live: await getLiveRoomPublicStatus(`s${schoolId}c${cid}`, db),
         });
       }
       return jsonOut({ school: schoolInfo, teacher: { id: tId, name: t.name, birthday: t.birthday || "" }, classes, tg: { username: String(t.username || ""), linked: Boolean(t.tg_id) } });
@@ -2067,7 +2112,7 @@ export async function handleMultiSchoolRequest(
           name: cls.class_name,
           subject: "",
           studentCount: Number(cnt?.c || 0),
-          live: getLiveRoomPublicStatus(`s${schoolId}c${cls.id}`),
+          live: await getLiveRoomPublicStatus(`s${schoolId}c${cls.id}`, db),
         });
       }
       return jsonOut({
@@ -2521,6 +2566,7 @@ export async function handleMultiSchoolRequest(
         .prepare("UPDATE ms_submissions SET score = ?, feedback = ?, reviewed_at = ? WHERE id = ?")
         .bind(score, fbTxt, nowIso(), sid)
         .run();
+      try { await db.prepare("UPDATE homework SET score = ?, feedback = ? WHERE ms_sub_id = ?").bind(score, fbTxt, sid).run(); } catch {}
       if (ptsDelta !== 0 && stuId > 0) {
         await db
           .prepare("INSERT INTO ms_points (school_id, class_id, student_id, delta, reason, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
@@ -2553,6 +2599,10 @@ export async function handleMultiSchoolRequest(
         if (Number(s.student_id) > 0) await msSyncLegacyScore(db, Number(s.student_id), -mkSum);
       }
       await db.prepare("DELETE FROM ms_submissions WHERE id = ?").bind(sid).run();
+      try {
+        await db.prepare("DELETE FROM submission_media WHERE item_type = 'hw' AND item_id IN (SELECT id FROM homework WHERE ms_sub_id = ?)").bind(sid).run();
+        await db.prepare("DELETE FROM homework WHERE ms_sub_id = ?").bind(sid).run();
+      } catch {}
       return jsonOut({ ok: true });
     }
 
@@ -3956,7 +4006,7 @@ export async function handleMultiSchoolRequest(
   // ==================== آمار اتاق‌های زنده ====================
   if (path === "/api/ms/live-stats" && request.method === "GET") {
     if (!isSuper && !isAdmin) return jsonOut({ error: "غیرمجاز" }, 403);
-    const rooms = getLiveRoomsStats();
+    const rooms = await getLiveRoomsStats(db);
     return jsonOut({
       rooms: rooms.filter((r: any) => isSuper || r.schoolId === schoolId),
     });
@@ -4643,7 +4693,7 @@ export async function handleMultiSchoolRequest(
     const pendBinds: any[] = cidQ ? [schoolId, cidQ] : [schoolId];
     const pendRows = await db
       .prepare(
-        `SELECT sub.id, sub.text, sub.photo_b64, sub.video_b64, sub.created_at, COALESCE(st.name, '⚠️ ناشناخته') AS student_name
+        `SELECT sub.id, sub.text, sub.photo_b64, sub.video_b64, sub.audio_b64, sub.created_at, COALESCE(st.name, '⚠️ ناشناخته') AS student_name
          FROM ms_submissions sub LEFT JOIN ms_students st ON st.id = sub.student_id
          WHERE sub.school_id = ? AND ${pendWhere} AND COALESCE(sub.reviewed_at, '') = ''
          ORDER BY sub.id DESC`

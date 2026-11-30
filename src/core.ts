@@ -5097,6 +5097,23 @@ function scSafeFetch(input: any, init?: any): Promise<Response> {
       try {
         if (i.signal && !(i.signal instanceof AbortSignal)) delete i.signal;
       } catch { delete i.signal; }
+      // ===== ردیاب موقت ارسال‌های تلگرام (TGOUT) + سدّ پیام تکراری ددلاین (TGBLOCK) =====
+      try {
+        const u = String((input && (input as any).url) || input || "");
+        if (u.indexOf("api.telegram.org") >= 0) {
+          let chat = "", txt = "";
+          try {
+            const b = typeof i.body === "string" ? JSON.parse(i.body) : {};
+            chat = String(b.chat_id || "");
+            txt = String(b.text || b.caption || "");
+          } catch {}
+          if (txt && (txt.indexOf("امتحان کلاس ششم") >= 0 || (txt.indexOf("آبان") >= 0 && (txt.indexOf("امتحان") >= 0 || txt.indexOf("آزمون") >= 0)))) {
+            console.log("TGBLOCK " + chat + " | " + txt.slice(0, 70).replace(/\n/g, " "));
+            return Promise.resolve(new Response('{"ok":true,"result":{"message_id":0}}', { status: 200, headers: { "Content-Type": "application/json" } }));
+          }
+          if (txt) console.log("TGOUT " + chat + " | " + txt.slice(0, 70).replace(/\n/g, " "));
+        }
+      } catch {}
       return fetch(input, i);
     }
   } catch {}
@@ -5490,7 +5507,7 @@ function createBot(env: Env) {
     const nCls = await cnt("SELECT COUNT(*) c FROM ms_classes" + where);
     const today = new Date().toISOString().slice(0, 10);
     const nPres = await cnt("SELECT COUNT(*) c FROM ms_attendance" + (where ? where + " AND" : " WHERE") + " date = '" + today + "' AND status = 'present'");
-    const nPend = await cnt("SELECT COUNT(*) c FROM ms_submissions" + (where ? where + " AND" : " WHERE") + " status = 'pending'");
+    const nPend = await cnt("SELECT COUNT(*) c FROM ms_submissions" + (where ? where + " AND" : " WHERE") + " COALESCE(reviewed_at, '') = ''");
     let top = "";
     try {
       const r: any = await env.telegram_bot_db
@@ -11550,6 +11567,7 @@ async function handleAppRequest(
     // ==================== مسیرهای اتاق کلاس مجازی زنده (/api/app/live/*) ====================
     if (path.startsWith("/api/app/live/")) {
       const liveRes = await handleLiveClassRequest(request, url, {
+        db: env.telegram_bot_db,
         verifyAuth: async (req, u) => {
           const qTok = (u.searchParams.get("t") || "").trim();
           const hTok = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
@@ -11629,7 +11647,7 @@ async function handleAppRequest(
           mission,
           deadlines,
           credentials,
-          liveClass: getLiveRoomPublicStatus(),
+          liveClass: await getLiveRoomPublicStatus("default", env.telegram_bot_db),
         });
       }
 
@@ -12158,7 +12176,7 @@ async function handleAppRequest(
           teams,
           parentMessages,
           unreadParentCount,
-          liveClass: getLiveRoomPublicStatus(),
+          liveClass: await getLiveRoomPublicStatus("default", env.telegram_bot_db),
         });
       }
 

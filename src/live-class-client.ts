@@ -196,10 +196,17 @@ export const LIVE_CLASS_JS = String.raw`
     function liveApi(p, b) {
       var k = (typeof window !== "undefined" && window.LIVE_ROOM_KEY) || "";
       var sep = p.indexOf("?") >= 0 ? "&" : "?";
+      if (p.indexOf("/signal") >= 0) {
+        // حین دست‌دادن WebRTC، poll سریع می‌شود تا trickle-ICE با تأخیر ۱.۲ ثانیه‌ای کند نشود
+        try { liveState.fastPollUntil = Date.now() + 12000; } catch (e) {}
+      }
       return api(p + sep + "room=" + encodeURIComponent(k || "default"), b);
     }
     var liveState = {
       timer: null,
+      epoch: 0,
+      pollSeq: 0,
+      lastAppliedSeq: 0,
       initedRoomId: "",
       active: false,
       title: "",
@@ -303,13 +310,15 @@ export const LIVE_CLASS_JS = String.raw`
       main.innerHTML = '<div class="card" style="text-align:center;">⏳ در حال اتصال به اتاق کلاس مجازی...</div>';
       await pollLiveClassroomOnce(true);
       if (!liveState.timer) {
-        liveState.timer = setInterval(function() {
+        var livePollTick = function() {
           if (activeTab !== "live") {
             stopLivePollingOnly();
             return;
           }
           pollLiveClassroomOnce(false);
-        }, 1200);
+          liveState.timer = setTimeout(livePollTick, Date.now() < (liveState.fastPollUntil || 0) ? 400 : 1200);
+        };
+        liveState.timer = setTimeout(livePollTick, 400);
       }
     }
 
@@ -328,6 +337,7 @@ export const LIVE_CLASS_JS = String.raw`
       var title = (titleEl && titleEl.value.trim()) || "کلاس آنلاین هوشمند";
       var notifyTelegram = tgChk ? tgChk.checked : true;
       try {
+        liveState.epoch = (liveState.epoch || 0) + 1;
         showToast("⏳ در حال افتتاح اتاق کلاس آنلاین...");
         var r = await liveApi("/api/app/live/start", { title: title, notifyTelegram: notifyTelegram });
         liveState.initedRoomId = "";
@@ -355,6 +365,7 @@ export const LIVE_CLASS_JS = String.raw`
       if (!confirm("آیا از پایان دادن به جلسه کلاس آنلاین مطمئن هستید؟")) return;
       try {
         cleanupAllRtc();
+        liveState.epoch = (liveState.epoch || 0) + 1;
         await liveApi("/api/app/live/stop", {});
         liveState.active = false;
         liveState.fullscreen = false;
@@ -378,7 +389,12 @@ export const LIVE_CLASS_JS = String.raw`
           mediaActive: liveState.localMediaKind,
           wantRelay: liveState.relayWant ? 1 : 0
         };
+        var myEpoch = liveState.epoch;
+        var mySeq = ++liveState.pollSeq;
         var d = await liveApi("/api/app/live/sync", reqBody);
+        // پاسخی که از آخرین پاسخِ اعمال‌شده کهنه‌تر است (یا متعلق به دوره‌ی پیش از start/stop) نباید state را برگرداند
+        if (myEpoch !== liveState.epoch || mySeq < liveState.lastAppliedSeq) { liveState.syncBusy = false; return; }
+        liveState.lastAppliedSeq = mySeq;
 
         if (!d.active) {
           var wasActive = liveState.active;
@@ -490,6 +506,7 @@ export const LIVE_CLASS_JS = String.raw`
         // پردازش پیام‌های سیگنالینگ WebRTC و حفظ اتصال خودکار
         if (liveState.videoEngine === "webrtc") {
           if (Array.isArray(d.signals) && d.signals.length > 0) {
+            liveState.fastPollUntil = Date.now() + 12000;
             for (var sIdx = 0; sIdx < d.signals.length; sIdx++) {
               await handleIncomingRtcSignal(d.signals[sIdx]);
             }
@@ -1453,7 +1470,7 @@ export const LIVE_CLASS_JS = String.raw`
       try {
         if (needed && liveState.localStream && liveState.localMediaKind !== "none") {
           if (!liveState.relayTeacherTimer) {
-            liveState.relayTeacherTimer = setInterval(relayCaptureTick, 650);
+            liveState.relayTeacherTimer = setInterval(relayCaptureTick, 1200);
             relayAudioStart();
             showToast("📡 برای بینندگانی که اتصال مستقیم ندارند، پخش اضطراری از طریق سرور فعال شد.");
           }
@@ -1531,6 +1548,9 @@ export const LIVE_CLASS_JS = String.raw`
     window._liveRelayDbg = function () {
       return {
         isTeacher: liveIsTeacher(),
+        active: !!liveState.active,
+        myKey: String(liveState.myKey || ""),
+        parties: (liveState.participants || []).map(function (p) { return p.key + ":" + (p.mediaActive || "-"); }),
         teacherTimer: !!liveState.relayTeacherTimer,
         pollTimer: !!liveState.relayPollTimer,
         hasStream: !!liveState.localStream,
@@ -1539,7 +1559,10 @@ export const LIVE_CLASS_JS = String.raw`
         imgLen: String(liveState.relayImg || "").length,
         imgSeq: Number(liveState.relayImgSeq || 0),
         relayVideoReady: !!(liveState._relayVideo && liveState._relayVideo.videoWidth),
+        relayVideo: liveState._relayVideo ? (liveState._relayVideo.videoWidth + "x" + liveState._relayVideo.videoHeight + "/rs" + liveState._relayVideo.readyState + "/paused:" + liveState._relayVideo.paused + "/err:" + (liveState._relayVideo.error && liveState._relayVideo.error.code) + "/src:" + (liveState._relayVideo.srcObject ? "yes" : "no")) : "none",
         waitKeys: Object.keys(liveState.relayWaitSince || {}),
+        pollSeq: liveState.pollSeq, appliedSeq: liveState.lastAppliedSeq, syncBusy: !!liveState.syncBusy,
+        timer: !!liveState.timer, tab: String(typeof activeTab !== "undefined" ? activeTab : "?"),
         lastErr: String(liveState._lastPollError || ""),
         dom: (function () {
           var img = document.querySelector('img[id^="vimg_"]');

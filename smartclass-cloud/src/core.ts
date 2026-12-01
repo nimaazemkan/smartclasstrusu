@@ -5160,7 +5160,13 @@ function createBot(env: Env) {
           .bind("ai_q_" + uid, "bcast_" + uid, "wait_bday_" + uid, "reg_step_" + uid, "reg_name_" + uid)
           .all();
         const st: Record<string, string> = {};
-        for (const r of ((rows.results || []) as any[])) st[String(r.key)] = String(r.value || "");
+        for (const r of ((rows.results || []) as any[])) {
+          // setBotState مقدار را JSON ذخیره می‌کند؛ اینجا باید به رشته‌ی خام برگردد
+          // وگرنه step === "name" هرگز با مقدار ذخیره‌شده‌ی "\"name\"" برابر نمی‌شود و ثبت‌نام در حلقه می‌افتد!
+          let v = String(r.value || "");
+          try { const p = JSON.parse(v); if (typeof p === "string") v = p; else if (p !== null && p !== undefined && typeof p !== "object") v = String(p); } catch {}
+          st[String(r.key)] = v;
+        }
         (ctx as any).__st = {
           ai_q: st["ai_q_" + uid] || "", bcast: st["bcast_" + uid] || "",
           wait_bday: st["wait_bday_" + uid] || "", reg_step: st["reg_step_" + uid] || "", reg_name: st["reg_name_" + uid] || "",
@@ -5196,7 +5202,13 @@ function createBot(env: Env) {
         }
       }
     }
-    await next();
+    // خطای هندلر (مثلاً خطای لحظه‌ای تلگرام) نباید state ماندگار را ببلعد:
+    // flush باید همیشه اجرا شود وگرنه گفت‌وگوی چندمرحله‌ای (ثبت‌نام و…) برای همیشه گم می‌شود
+    try {
+      await next();
+    } catch (e) {
+      try { console.log("bot handler error (state kept):", String(e).slice(0, 120)); } catch (e2) {}
+    }
     // ===== ذخیره‌ی وضعیت‌های ماندگار (فقط در صورت تغییر) =====
     if (uid) {
       try {
@@ -8188,8 +8200,20 @@ function createBot(env: Env) {
     ];
     if (menuBtns.includes(ctx.message.text)) return;
 
+    // دکمه‌های قدیمی/فرسوده و ایموجی‌ها: با نرمال‌سازی (بدون ایموجی/فاصله) مقایسه می‌شوند تا
+    // «⭐ امتیاز من»ِ کیبورد قدیمی هرگز به‌عنوان تکلیف ثبت نشود
+    const stripMenu = (x: string) => String(x || "").replace(/[^\u0600-\u06FF0-9A-Za-z]+/g, "");
+    const tNorm = stripMenu(ctx.message.text);
+    const menuNorm = new Set(menuBtns.map(stripMenu));
+    const casualSet = new Set(["سلام", "سلام علیک", "سلام علیکم", "علیک سلام", "خوبی", "خوبم", "مرسی", "ممنون", "متشکرم", "خداحافظ", "بای", "شب بخیر", "صبح بخیر", "عصر بخیر", "احوال", "احوالت", "چطوری", "چخبر", "خسته نباشید", "زنده باشی", "موفق باشی", "خیلی خوب", "عالی"].map(stripMenu));
+
     const student = await getStudent(env.telegram_bot_db, userId);
     if (!student) return void (await ctx.reply("اول /start بزن."));
+    if (tNorm.length < 2 || casualSet.has(tNorm)) return void (await ctx.reply("😊"));
+    if (menuNorm.has(tNorm)) {
+      await ctx.reply("✅ منو به‌روز شد — از دکمه‌های پایین استفاده کن 👇", { reply_markup: studentKeyboard() });
+      return;
+    }
 
     const hwId = await addHomework(env.telegram_bot_db, userId, student.name, "✍️ متن");
     await saveSubmissionMedia(env.telegram_bot_db, "hw", hwId, ctx.message.text, "", "text");

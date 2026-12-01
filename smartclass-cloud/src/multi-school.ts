@@ -1066,9 +1066,12 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
     const msStripMenu = (x: string): string => String(x || "").replace(/[^\u0600-\u06FF0-9A-Za-z]+/g, "");
     const msMenuSet = new Set(["پرسش و پاسخ", "رقابت و جوایز", "کارگاه یادگیری", "امتیاز من", "رتبه من", "ارسال تکلیف", "تاریخچه من", "نشانهای من", "استریک من", "نمودار من", "تولد من", "سطح من", "پنل من", "راهنما", "ماموریت روز", "ابزارهای هوشمند کلاس", "لیست", "رتبهبندی", "تکالیف", "غایبین", "ددلاینها", "اکسل", "نمودار", "برنده", "استریکها", "تولدها", "گزارش هفتگی", "کوییز", "کوییزAI", "کوییز چندتایی", "کوییز از PDFمتن", "قرعهکشی", "ارسال همگانی", "انگیزشی", "ریست", "شروع", "کمک", "تکلیف جدید", "کارنامه", "پروفایل", "سطرحم", "دعوت"].map((x) => msStripMenu(x)));
     const isMenuText = Boolean(text && (text.trim().startsWith("/") || msMenuSet.has(msStripMenu(text)) || msStripMenu(text).length < 2));
+    // گفت‌وگوی معمولی (سلام و احوالپرسی) هرگز تکلیف نیست — طبق الزام «casual chat not homework»
+    const msCasualSet = new Set(["سلام", "سلام علیک", "سلام علیکم", "علیک سلام", "خوبی", "خوبم", "مرسی", "ممنون", "متشکرم", "خداحافظ", "بای", "شب بخیر", "صبح بخیر", "عصر بخیر", "احوال", "احوالت", "چطوری", "چخبر", "خسته نباشید", "زنده باشی", "موفق باشی", "خیلی خوب", "عالی"].map((x) => msStripMenu(x)));
+    const isCasualText = Boolean(text && msCasualSet.has(msStripMenu(text)));
     const chatType = String(msg.chat?.type || "");
     const hwKeyword = /(تکلیف|تمرین|انشا|صفحه|جزوه)/.test(String(text || ""));
-    const isTextHw = Boolean(text && !isMenuText && (chatType === "private" || hwKeyword));
+    const isTextHw = Boolean(text && !isMenuText && !isCasualText && (chatType === "private" || hwKeyword));
     if (isPhotoMsg || vidObj || audioObj || isTextHw) {
       try {
         // ===== اگر فرستنده در گفت‌وگوی معلق است (ثبت تولد، پرسش هوشمند، ثبت‌نام، ارسال مدرک...) این پیام «تکلیف» نیست =====

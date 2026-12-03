@@ -657,6 +657,7 @@ const SCHOOL_JS = String.raw`
               }).join("")
             : '<tr><td colspan="3" class="muted">هنوز امتیازی ثبت نشده است.</td></tr>';
           main.innerHTML =
+            '<button class="btn btn-emerald no-print" style="margin-bottom:10px;" onclick="openReportCard()">📄 کارنامه‌ی قابل چاپ (PDF)</button>' +
             '<div class="section-title">📝 نمرات</div>' +
             '<div class="card"><table class="table"><thead><tr><th>درس</th><th>عنوان</th><th>نمره</th><th>تاریخ</th></tr></thead><tbody>' + gradesHtml + '</tbody></table></div>' +
             '<div class="section-title">📅 حضور و غیاب</div>' +
@@ -1762,6 +1763,8 @@ const SCHOOL_JS = String.raw`
 
     // ==================== 🎲 بازی‌های سرگرمی آموزشی + 🖥 نمایشگر کلاس ====================
     function gd(n) { return String(n).replace(/\d/g, function (d) { return "۰۱۲۳۴۵۶۷۸۹"[+d]; }); }
+    var _si = typeof setInterval === "function" ? setInterval : null;
+    var _st = typeof setTimeout === "function" ? setTimeout : function (f) { f(); };
     var GWORDS = [
       { w: "باران", h: "از آسمان می‌بارد", e: "🌧" }, { w: "پرواز", h: "کار پرندگان", e: "🕊" },
       { w: "آسمان", h: "بالای سر ماست", e: "☁️" }, { w: "کبوتر", h: "پرنده‌ی شهر", e: "🐦" },
@@ -1805,9 +1808,11 @@ const SCHOOL_JS = String.raw`
           '<div class="card" style="cursor:pointer;text-align:center;" onclick="gameTFStart()"><div style="font-size:30px;">❓</div><b>درست/نادرست</b><div class="muted" style="font-size:10px;">سرعت عملت را محک بزن</div></div>' +
         '</div>' +
         '<div id="gameArea"></div>' +
+        '<div id="tqPanel"></div>' +
         '<div class="section-title" style="margin-top:14px;">🏆 تابلوی افتخار</div>' +
         '<div id="gameLb"><div class="card" style="text-align:center;">⏳ ...</div></div>';
       renderGameLb();
+      renderTqPanel();
     }
     async function renderGameLb() {
       try {
@@ -1835,6 +1840,152 @@ const SCHOOL_JS = String.raw`
         if (el2) el2.innerHTML = '<div class="card">❌ ' + esc(e.message) + '</div>';
       }
     }
+    // ---- 🏆 کوییز زنده تیمی ----
+    var tqIv = null;
+    async function renderTqPanel() {
+      var el = document.getElementById("tqPanel");
+      if (!el) { if (tqIv) { clearInterval(tqIv); tqIv = null; } return; }
+      try {
+        var d = await api("/api/ms/game/teamquiz/state");
+        var q = d.quiz;
+        if (!q) {
+          el.innerHTML = ["teacher", "admin", "super"].indexOf(session.role) >= 0
+            ? '<div class="card" style="border:1.5px dashed #8b5cf6;"><b>🏆 کوییز زنده‌ی تیمی</b><div class="muted" style="font-size:11px;margin:4px 0 8px;">یک مسابقه‌ی تیمی هیجان‌انگیز برای کلاس برگزار کن!</div><button class="btn btn-emerald" onclick="tqStart()">🚀 ساخت کوییز تیمی</button></div>'
+            : "";
+          return;
+        }
+        var sbHtml = (q.scoreboard || []).map(function (t) {
+          return '<div style="display:flex;justify-content:space-between;font-size:11.5px;margin-top:4px;"><span>' + esc(t.name) + ' (' + gd(t.members) + ' نفر)</span><b>' + gd(t.score) + '</b></div>';
+        }).join("");
+        if (q.status === "finished") {
+          var best = (q.scoreboard || []).slice().sort(function (a, b) { return b.score - a.score; })[0];
+          el.innerHTML = '<div class="card" style="text-align:center;border:1.5px solid #10b981;"><div style="font-size:30px;">🏆</div><b>کوییز تمام شد!</b>' + (best ? '<div style="margin-top:6px;font-size:15px;">برنده: ' + esc(best.name) + ' 🎉</div>' : '') + '<div class="muted" style="font-size:11px;margin-top:6px;">امتیاز بازی هر نفر = تعداد پاسخ‌های درست × ۲۰ ثبت شد 💛</div>' + sbHtml + '</div>';
+          return;
+        }
+        var canManage2 = !!q.isManager;
+        var head = '<div class="card" style="border:1.5px solid #8b5cf6;"><b>🏆 ' + esc(q.title) + '</b>' +
+          '<div class="muted" style="font-size:11px;margin-top:3px;">' + (q.status === "lobby" ? "لوبي — دانش‌آموزان بپیوندند (" + gd(q.joined) + " نفر)" : "سوال " + gd(q.qIndex + 1) + " از " + gd(q.total) + (q.endsIn > 0 ? " — ⏳ " + gd(q.endsIn) + " ثانیه" : "")) + '</div>' +
+          '<div style="margin-top:7px;">' + sbHtml + '</div>' +
+          (canManage2 ? '<div style="display:flex;gap:7px;margin-top:9px;flex-wrap:wrap;">' + (q.status === "lobby" ? '<button class="btn btn-emerald btn-sm" onclick="tqNext()">▶️ شروع — سوال اول</button>' : '<button class="btn btn-emerald btn-sm" onclick="tqNext()">▶️ سوال بعدی</button>') + '<button class="btn btn-sm" style="background:#fee2e2;color:#b91c1c;" onclick="tqFinish()">🏁 پایان</button></div>' : '') + '</div>';
+        if (q.status === "lobby" && !canManage2) {
+          el.innerHTML = head + (q.myTeam ? '<div class="card" style="text-align:center;">🙋 عضو ' + esc(q.myTeam) + ' هستی — منتظر شروع معلم بمان ⏳</div>' : '<div class="card" style="text-align:center;"><button class="btn btn-emerald" onclick="tqJoin()">🙋 پیوستن به کوییز</button></div>');
+          return;
+        }
+        if (q.question && !canManage2) {
+          var answered = q.myAnswer !== null && q.myAnswer !== undefined;
+          el.innerHTML = head + '<div class="card"><b>' + esc(q.question.text) + '</b><div style="display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:9px;">' +
+            (q.question.options || []).map(function (o, oi) {
+              var sel = answered && Number(q.myAnswer) === oi ? "border-color:#8b5cf6;background:#ede9fe;" : "";
+              return '<button class="btn" style="' + sel + (answered ? "opacity:0.75;" : "") + '" ' + (answered ? "disabled" : "onclick=\"tqAnswer(" + oi + ")\"") + '>' + esc(o) + '</button>';
+            }).join("") + '</div>' + (answered ? '<div class="muted" style="text-align:center;font-size:11px;margin-top:7px;">پاسخ ثبت شد ✓ منتظر بقیه بمان</div>' : (q.myTeam ? '' : '<div class="muted" style="text-align:center;font-size:11px;margin-top:7px;">برای پاسخ اول بپیوند: <button class="btn btn-sm btn-emerald" onclick="tqJoin()">🙋 پیوستن</button></div>')) + '</div>';
+          return;
+        }
+        el.innerHTML = head;
+      } catch (e) {
+        el.innerHTML = '<div class="card">❌ ' + esc(e.message) + '</div>';
+      }
+      if (!tqIv && _si) tqIv = _si(function () { renderTqPanel(); }, 5000);
+    }
+    async function tqStart() {
+      try {
+        var title = String(prompt("عنوان کوییز تیمی؟ (مثلاً: ریاضی مهرماه)") || "").trim() || "کوییز تیمی";
+        await api("/api/ms/game/teamquiz/start", { title: title, count: 5 });
+        showToast("🏆 کوییز ساخته شد — دانش‌آموزان بپیوندند");
+        await renderTqPanel();
+      } catch (e) { showToast("❌ " + e.message); }
+    }
+    async function tqJoin() {
+      try {
+        var d = await api("/api/ms/game/teamquiz/join", {});
+        showToast("🙋 به " + (d.team || "تیم") + " پیوستی!");
+        await renderTqPanel();
+      } catch (e) { showToast("❌ " + e.message); }
+    }
+    async function tqAnswer(i) {
+      try {
+        await api("/api/ms/game/teamquiz/answer", { answer: Number(i) });
+        showToast("پاسخ ثبت شد ✓");
+        await renderTqPanel();
+      } catch (e) { showToast("❌ " + e.message); }
+    }
+    async function tqNext() {
+      try {
+        await api("/api/ms/game/teamquiz/next", {});
+        await renderTqPanel();
+      } catch (e) { showToast("❌ " + e.message); }
+    }
+    async function tqFinish() {
+      try {
+        if (!confirm("کوییز تمام شود؟")) return;
+        var d = await api("/api/ms/game/teamquiz/finish", {});
+        showToast("🏁 پایان! امتیاز " + gd(d.scored || 0) + " نفر ثبت شد");
+        await renderTqPanel();
+        renderGameLb();
+      } catch (e) { showToast("❌ " + e.message); }
+    }
+
+    // ---- 📄 کارنامه‌ی قابل چاپ (PDF رایگان از مرورگر) ----
+    async function openReportCard() {
+      var main = document.getElementById("mainView") || document.querySelector("main");
+      if (main) main.innerHTML = '<div class="card" style="text-align:center;">⏳ در حال ساخت کارنامه...</div>';
+      try {
+        var d = await api("/api/ms/report-card");
+        var st = d.student || {};
+        var att = d.att || {};
+        var f = gd;
+        var subjectsHtml = (d.subjects || []).map(function (sb) {
+          return '<tr><td style="padding:6px 8px;border:1px solid #e5e7eb;">' + esc(sb.subject) + '</td><td style="padding:6px 8px;border:1px solid #e5e7eb;text-align:center;"><b>' + f(sb.avg) + '</b></td><td style="padding:6px 8px;border:1px solid #e5e7eb;font-size:10px;color:#6b7280;">' + (sb.items || []).slice(0, 3).map(function (it) { return esc(it.title || "ارزشیابی") + ": " + f(it.score); }).join("، ") + '</td></tr>';
+        }).join("") || '<tr><td colspan="3" style="padding:8px;text-align:center;color:#6b7280;">هنوز نمره‌ای ثبت نشده</td></tr>';
+        var certsHtml = (d.certs || []).length ? '<div style="margin-top:10px;"><b style="font-size:12px;">🏅 افتخارات</b><div style="margin-top:5px;">' + d.certs.map(function (c) {
+          return '<div style="font-size:11px;background:#f5f3ff;border-radius:8px;padding:5px 9px;margin:3px 0;">' + esc(c.title) + ' <span style="color:#6b7280;">(' + esc(c.date) + ')</span></div>';
+        }).join("") + '</div></div>' : "";
+        if (main) main.innerHTML =
+          '<div class="no-print" style="display:flex;gap:8px;margin-bottom:10px;flex-wrap:wrap;">' +
+            '<button class="btn btn-emerald" onclick="printReportCard()">🖨 چاپ / ذخیره‌ی PDF</button>' +
+            '<button class="btn" onclick="goTab(\'' + (session.role === "parent" ? "report" : "history") + '\')">↩ بازگشت</button>' +
+          '</div>' +
+          '<div class="card" id="rcPaper" style="background:#fff;border:1px solid #e5e7eb;max-width:720px;margin:0 auto;padding:18px;">' +
+            '<div style="text-align:center;border-bottom:2px solid #8b5cf6;padding-bottom:10px;">' +
+              '<div style="font-size:17px;font-weight:800;">🏫 ' + esc((session && (session.schoolName || session.school)) || "مدرسه‌ی هوشمند") + '</div>' +
+              '<div style="font-size:14px;font-weight:700;color:#6d28d9;margin-top:4px;">📄 کارنامه‌ی تحصیلی</div>' +
+            '</div>' +
+            '<table style="width:100%;font-size:11.5px;margin-top:10px;line-height:2;">' +
+              '<tr><td><b>نام:</b> ' + esc(st.name || "-") + '</td><td><b>کلاس:</b> ' + esc(st.className || "-") + '</td></tr>' +
+              '<tr><td><b>کد ملی:</b> ' + esc(st.nationalId || "-") + '</td><td><b>تاریخ تولد:</b> ' + esc(st.birthday || "-") + '</td></tr>' +
+            '</table>' +
+            '<table style="width:100%;border-collapse:collapse;font-size:11.5px;margin-top:10px;">' +
+              '<thead><tr style="background:#f3f4f6;"><th style="padding:6px 8px;border:1px solid #e5e7eb;text-align:right;">درس</th><th style="padding:6px 8px;border:1px solid #e5e7eb;">میانگین</th><th style="padding:6px 8px;border:1px solid #e5e7eb;text-align:right;">آخرین ارزشیابی‌ها</th></tr></thead>' +
+              '<tbody>' + subjectsHtml + '</tbody>' +
+            '</table>' +
+            '<div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:7px;margin-top:12px;text-align:center;">' +
+              '<div style="background:#ecfdf5;border-radius:10px;padding:8px;"><div style="font-size:16px;font-weight:800;">' + f(d.overall || 0) + '</div><div style="font-size:10px;color:#6b7280;">میانگین کل</div></div>' +
+              '<div style="background:#eff6ff;border-radius:10px;padding:8px;"><div style="font-size:16px;font-weight:800;">' + f(d.points || 0) + '</div><div style="font-size:10px;color:#6b7280;">امتیاز رفتاری</div></div>' +
+              '<div style="background:#f0fdf4;border-radius:10px;padding:8px;"><div style="font-size:16px;font-weight:800;">' + f(att.present || 0) + '</div><div style="font-size:10px;color:#6b7280;">حضور</div></div>' +
+              '<div style="background:#fef2f2;border-radius:10px;padding:8px;"><div style="font-size:16px;font-weight:800;">' + f(att.absent || 0) + '</div><div style="font-size:10px;color:#6b7280;">غیاب</div></div>' +
+            '</div>' +
+            certsHtml +
+            '<div style="display:flex;justify-content:space-between;margin-top:18px;font-size:10.5px;color:#6b7280;">' +
+              '<div>امضای مدیر: ______________</div><div>امضای معلم: ______________</div>' +
+            '</div>' +
+            '<div style="text-align:center;font-size:9.5px;color:#9ca3af;margin-top:10px;">ساخته‌شده با مدرسه‌ی هوشمند 💛 — ' + esc(String(new Date().toLocaleDateString("fa-IR"))) + '</div>' +
+          '</div>';
+      } catch (e) {
+        if (main) main.innerHTML = '<div class="card">❌ ' + esc(e.message) + '</div>';
+      }
+    }
+    function printReportCard() {
+      var st = document.getElementById("rcPrintStyle");
+      if (!st) {
+        st = document.createElement("style");
+        st.id = "rcPrintStyle";
+        st.textContent = "@media print { body.rc-printing * { visibility: hidden; } body.rc-printing #mainView, body.rc-printing #mainView * { visibility: visible; } body.rc-printing #mainView { position: absolute; right: 0; top: 0; width: 100%; } body.rc-printing .no-print { display: none !important; } }";
+        document.head.appendChild(st);
+      }
+      document.body.classList.add("rc-printing");
+      if (window.print) window.print();
+      _st(function () { document.body.classList.remove("rc-printing"); }, 900);
+    }
+
     // ---- 🎯 حدس کلمه فارسی ----
     var gwSt = { word: null, guesses: [], cur: "", done: false, keyStates: {} };
     function gameWordStart() {
@@ -1930,7 +2081,7 @@ const SCHOOL_JS = String.raw`
         var disk = document.getElementById("wheelDisk");
         if (disk) disk.style.transform = "rotate(" + wheelRot + "deg)";
         if (btnMsg) btnMsg.innerHTML = "⏳ در حال چرخیدن...";
-        setTimeout(function () {
+        _st(function () {
           if (btnMsg) btnMsg.innerHTML = "🎉 برنده شدی: <b>" + esc(d.prize) + "</b>";
           showToast("🎉 " + d.prize);
           renderGameLb();
@@ -2049,12 +2200,12 @@ const SCHOOL_JS = String.raw`
               c.textContent = String(n.getHours()).padStart(2, "0") + ":" + String(n.getMinutes()).padStart(2, "0");
             };
             tick();
-            setTimeout(tick, 12000);
+            _st(tick, 12000);
           }
           dispSlide++;
         };
         showSlide();
-        dispIv = setInterval(showSlide, 12000);
+        if (_si) dispIv = _si(showSlide, 12000);
         document.addEventListener("keydown", function escH(e) {
           if (e && e.key === "Escape") { closeClassDisplay(); document.removeEventListener("keydown", escH); }
         });
@@ -4709,7 +4860,8 @@ const SCHOOL_JS = String.raw`
       try {
         var lab = await api("/api/ms/edu/lab");
         var shop = await api("/api/ms/edu/shop");
-        main.innerHTML =
+        var rcBtn = '<button class="btn btn-emerald no-print" style="margin-bottom:10px;" onclick="openReportCard()">📄 کارنامه‌ی قابل چاپ (PDF)</button>';
+        main.innerHTML = rcBtn +
           '<div class="section-title">🧠 سوابق کارگاه یادگیری</div>' +
           '<div class="card"><table class="table"><thead><tr><th>ابزار</th><th>وضعیت</th><th>⭐</th></tr></thead><tbody>' +
           ((lab.items || []).length

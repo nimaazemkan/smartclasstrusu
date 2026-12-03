@@ -447,6 +447,36 @@ async function ensureSchoolTablesInner(db: D1Database): Promise<void> {
       created_at TEXT
     )`)
     .run();
+  await db
+    .prepare(`CREATE TABLE IF NOT EXISTS ms_team_quiz (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL,
+      class_id INTEGER NOT NULL DEFAULT 0,
+      status TEXT DEFAULT 'lobby',
+      title TEXT DEFAULT '',
+      teams TEXT DEFAULT '[]',
+      questions TEXT DEFAULT '[]',
+      q_index INTEGER DEFAULT -1,
+      q_ends_at TEXT,
+      created_by TEXT DEFAULT '',
+      created_at TEXT,
+      updated_at TEXT
+    )`)
+    .run();
+  await db
+    .prepare(`CREATE TABLE IF NOT EXISTS ms_team_answers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      quiz_id INTEGER NOT NULL,
+      school_id INTEGER NOT NULL,
+      student_id INTEGER NOT NULL DEFAULT 0,
+      student_name TEXT DEFAULT '',
+      team TEXT DEFAULT '',
+      q_index INTEGER NOT NULL,
+      answer INTEGER DEFAULT -1,
+      correct INTEGER DEFAULT 0,
+      created_at TEXT
+    )`)
+    .run();
   await db.prepare("CREATE TABLE IF NOT EXISTS ms_questions (id INTEGER PRIMARY KEY AUTOINCREMENT, school_id INTEGER, class_id INTEGER DEFAULT 0, subject TEXT DEFAULT '', chapter TEXT DEFAULT '', qtype TEXT DEFAULT 'mcq', text TEXT DEFAULT '', options TEXT DEFAULT '[]', answer TEXT DEFAULT '', created_by TEXT DEFAULT '', created_at TEXT DEFAULT '')").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS ms_exams (id INTEGER PRIMARY KEY AUTOINCREMENT, school_id INTEGER, class_id INTEGER, title TEXT DEFAULT '', subject TEXT DEFAULT '', question_ids TEXT DEFAULT '[]', duration_min INTEGER DEFAULT 20, start_at TEXT DEFAULT '', end_at TEXT DEFAULT '', status TEXT DEFAULT 'draft', created_by TEXT DEFAULT '', created_at TEXT DEFAULT '', published_at TEXT DEFAULT '')").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS ms_exam_attempts (id INTEGER PRIMARY KEY AUTOINCREMENT, school_id INTEGER, exam_id INTEGER, student_id INTEGER, answers TEXT DEFAULT '{}', manual_scores TEXT DEFAULT '{}', score REAL DEFAULT 0, max_score REAL DEFAULT 0, auto_score REAL DEFAULT 0, started_at TEXT DEFAULT '', submitted_at TEXT DEFAULT '', status TEXT DEFAULT 'in_progress', late INTEGER DEFAULT 0)").run();
@@ -5439,6 +5469,215 @@ export async function handleMultiSchoolRequest(
       .bind(schoolId, Number(tok.classId || 0), gameWho.id, gameWho.name, gameWho.role, prize.score, prize.label, nowIso())
       .run();
     return jsonOut({ ok: true, index: idx, prize: prize.label, score: prize.score });
+  }
+
+  // ==== 📄 کارنامه‌ی قابل چاپ (PDF از مرورگر — رایگان) ====
+  if (path === "/api/ms/report-card" && request.method === "GET") {
+    const sid = Number(new URL(request.url).searchParams.get("studentId")) || Number(tok.studentId || 0);
+    if (!sid) return jsonOut({ error: "دانش‌آموز مشخص نیست." }, 400);
+    if (isStudent && Number(tok.studentId) !== sid) return jsonOut({ error: "فقط کارنامه‌ی خودتان." }, 403);
+    if (isParent && Number(tok.studentId) !== sid) return jsonOut({ error: "فقط کارنامه‌ی فرزندتان." }, 403);
+    const st: any = await db
+      .prepare("SELECT s.name, s.national_id, s.birthday, s.class_id, c.grade_name, c.class_name FROM ms_students s LEFT JOIN ms_classes c ON c.id = s.class_id WHERE s.id = ? AND s.school_id = ?")
+      .bind(sid, schoolId)
+      .first();
+    if (!st) return jsonOut({ error: "دانش‌آموز یافت نشد." }, 404);
+    const gRows = ((await db.prepare("SELECT subject, title, score, created_at FROM ms_grades WHERE school_id = ? AND student_id = ? ORDER BY id DESC").bind(schoolId, sid).all()).results || []) as any[];
+    const subjMap: any = {};
+    for (const g of gRows) {
+      const sub = String(g.subject || "سایر");
+      if (!subjMap[sub]) subjMap[sub] = { subject: sub, scores: [], count: 0, sum: 0 };
+      const v = Number(g.score || 0);
+      subjMap[sub].scores.push({ title: String(g.title || ""), score: v, date: String(g.created_at || "").split("T")[0] });
+      subjMap[sub].count++; subjMap[sub].sum += v;
+    }
+    const subjects = Object.keys(subjMap).map((k) => ({ subject: k, avg: subjMap[k].count ? Math.round((subjMap[k].sum / subjMap[k].count) * 10) / 10 : 0, items: subjMap[k].scores.slice(0, 6) }));
+    let overall = 0;
+    if (subjects.length) overall = Math.round((subjects.reduce((a: any, b: any) => a + b.avg, 0) / subjects.length) * 10) / 10;
+    const att: any = await db.prepare("SELECT status, COUNT(*) AS n FROM ms_attendance WHERE school_id = ? AND student_id = ? GROUP BY status").bind(schoolId, sid).all();
+    const attMap: any = { present: 0, absent: 0, late: 0 };
+    for (const r of ((att as any).results || []) as any[]) attMap[String(r.status || "")] = Number(r.n || 0);
+    const pts: any = await db.prepare("SELECT COALESCE(SUM(delta),0) AS t FROM ms_points WHERE school_id = ? AND student_id = ?").bind(schoolId, sid).first();
+    const certRows = ((await db.prepare("SELECT title, body, created_at FROM ms_certificates WHERE school_id = ? AND student_id = ? ORDER BY id DESC LIMIT 8").bind(schoolId, sid).all()).results || []) as any[];
+    const subCount: any = await db.prepare("SELECT COUNT(*) AS n FROM ms_submissions WHERE school_id = ? AND student_id = ?").bind(schoolId, sid).first();
+    return jsonOut({
+      student: { name: String(st.name || ""), nationalId: String(st.national_id || ""), birthday: String(st.birthday || ""), className: String((st.grade_name || "") + " " + (st.class_name || "")).trim() },
+      subjects, overall, att: attMap,
+      points: Number((pts as any)?.t || 0),
+      subs: Number((subCount as any)?.n || 0),
+      certs: certRows.map((c: any) => ({ title: String(c.title || ""), body: String(c.body || ""), date: String(c.created_at || "").split("T")[0] })),
+    });
+  }
+
+  // ==== 🏆 کوییز زنده تیمی (بدون امتیاز کلاسی — امتیاز بازی) ====
+  const tqActiveRow = async (): Promise<any> => {
+    return await db.prepare("SELECT * FROM ms_team_quiz WHERE school_id = ? AND status != 'finished' ORDER BY id DESC LIMIT 1").bind(schoolId).first();
+  };
+  const tqParse = (r: any): any => {
+    let teams = [], questions = [];
+    try { teams = JSON.parse(String(r.teams || "[]")); } catch {}
+    try { questions = JSON.parse(String(r.questions || "[]")); } catch {}
+    return { teams, questions };
+  };
+
+  if (path === "/api/ms/game/teamquiz/start" && request.method === "POST") {
+    if (!(isTeacher || isAdmin || isSuper)) return jsonOut({ error: "فقط معلم/مدیر می‌تواند کوییز برگزار کند." }, 403);
+    const existing: any = await tqActiveRow();
+    if (existing && String(existing.status) !== "finished") return jsonOut({ error: "یک کوییز در جریان است؛ اول آن را تمام کنید." }, 409);
+    const body = (await request.json().catch(() => ({}))) as any;
+    const title = String(body.title || "").replace(/\s+/g, " ").trim().slice(0, 60) || "کوییز تیمی";
+    const count = Math.max(3, Math.min(10, Number(body.count || 5)));
+    let questions: any[] = [];
+    const bank = ((await db.prepare("SELECT text, options, answer FROM ms_questions WHERE school_id = ? ORDER BY RANDOM() LIMIT ?").bind(schoolId, count).all()).results || []) as any[];
+    for (const b of bank) {
+      let opts: any[] = [];
+      try { opts = JSON.parse(String(b.options || "[]")); } catch {}
+      if (!Array.isArray(opts) || opts.length < 2) continue;
+      let ci = Number(b.answer);
+      if (isNaN(ci) || ci < 0 || ci >= opts.length) ci = Math.max(0, opts.indexOf(String(b.answer)));
+      questions.push({ text: String(b.text || ""), options: opts.map((o: any) => String(o)), correct: ci });
+    }
+    if (questions.length < 3 && deps.generateQuiz) {
+      try {
+        const gen = (await deps.generateQuiz(title, count)) as any[];
+        for (const q of (gen || []).slice(0, count)) {
+          const opts = (q.options || []).map((o: any) => String(o));
+          if (opts.length >= 2) questions.push({ text: String(q.question || q.text || ""), options: opts, correct: Math.min(Math.max(Math.round(Number(q.correct) || 1), 1), opts.length) - 1 });
+        }
+      } catch { /* AI در دسترس نیست */ }
+    }
+    if (questions.length < 3) {
+      questions = [
+        { text: "پایتخت ایران کجاست؟", options: ["تهران", "اصفهان", "شیراز", "تبریز"], correct: 0 },
+        { text: "نتیجه‌ی ۷ × ۸ چند است؟", options: ["۵۴", "۵۶", "۶۴", "۴۸"], correct: 1 },
+        { text: "کدام یک حیوان است؟", options: ["گلدان", "سنجاب", "کتاب", "مداد"], correct: 1 },
+        { text: "فصل بعد از پاییز کدام است؟", options: ["بهار", "تابستان", "زمستان", "پاییز"], correct: 2 },
+        { text: "آب از چه ساخته شده؟", options: ["هیدروژن و اکسیژن", "اکسیژن و نیتروژن", "کربن", "آهن"], correct: 0 },
+      ];
+    }
+    const teams = [{ name: "🌟 تیم ستاره", ids: [] }, { name: "⚡ تیم برق", ids: [] }];
+    await db
+      .prepare("INSERT INTO ms_team_quiz (school_id, class_id, status, title, teams, questions, q_index, q_ends_at, created_by, created_at, updated_at) VALUES (?, ?, 'lobby', ?, ?, ?, -1, NULL, ?, ?, ?)")
+      .bind(schoolId, Number(tok.classId || 0), title, JSON.stringify(teams), JSON.stringify(questions), String(tok.name || ""), nowIso(), nowIso())
+      .run();
+    const row: any = await tqActiveRow();
+    return jsonOut({ ok: true, id: Number(row?.id || 0), count: questions.length });
+  }
+
+  if (path === "/api/ms/game/teamquiz/join" && request.method === "POST") {
+    const row: any = await tqActiveRow();
+    if (!row) return jsonOut({ error: "کوییز فعالی نیست." }, 404);
+    const { teams } = tqParse(row);
+    const me = Number(tok.studentId || 0);
+    if (!isStudent || !me) return jsonOut({ error: "فقط دانش‌آموزان می‌توانند بپیوندند." }, 403);
+    for (const t of teams) if ((t.ids || []).indexOf(me) >= 0) return jsonOut({ ok: true, team: t.name, id: Number(row.id) });
+    const smaller = (teams[0].ids || []).length <= (teams[1].ids || []).length ? teams[0] : teams[1];
+    smaller.ids = smaller.ids || [];
+    smaller.ids.push(me);
+    await db.prepare("UPDATE ms_team_quiz SET teams = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify(teams), nowIso(), row.id).run();
+    return jsonOut({ ok: true, team: smaller.name, id: Number(row.id) });
+  }
+
+  if (path === "/api/ms/game/teamquiz/state" && request.method === "GET") {
+    const row: any = await tqActiveRow();
+    if (!row) return jsonOut({ quiz: null });
+    const { teams, questions } = tqParse(row);
+    const me = Number(tok.studentId || 0);
+    let myTeam = "";
+    for (const t of teams) if ((t.ids || []).indexOf(me) >= 0) myTeam = t.name;
+    // پیشروی خودکار: همه جواب دادند یا وقت تمام شد
+    let qIndex = (row.q_index == null ? -1 : Number(row.q_index));
+    let status = String(row.status || "lobby");
+    if (status === "active" && qIndex >= 0) {
+      const joined = teams.reduce((a: any, t: any) => a + ((t.ids || []).length), 0);
+      const ans: any = await db.prepare("SELECT COUNT(*) AS n FROM ms_team_answers WHERE quiz_id = ? AND q_index = ?").bind(row.id, qIndex).first();
+      const deadline = String(row.q_ends_at || "");
+      const timeUp = deadline ? String(new Date().toISOString()) > deadline : false;
+      if ((joined > 0 && Number((ans as any)?.n || 0) >= joined) || timeUp) {
+        if (qIndex + 1 < questions.length) {
+          qIndex++;
+          await db.prepare("UPDATE ms_team_quiz SET q_index = ?, q_ends_at = ?, updated_at = ? WHERE id = ?").bind(qIndex, new Date(Date.now() + 45000).toISOString(), nowIso(), row.id).run();
+        } else {
+          status = "finished";
+          await db.prepare("UPDATE ms_team_quiz SET status = 'finished', updated_at = ? WHERE id = ?").bind(nowIso(), row.id).run();
+          // ثبت امتیاز بازی شخصی
+          const corr = ((await db.prepare("SELECT student_id, student_name, SUM(correct) AS c FROM ms_team_answers WHERE quiz_id = ? GROUP BY student_id, student_name").bind(row.id).all()).results || []) as any[];
+          for (const cr of corr) {
+            await db
+              .prepare("INSERT INTO ms_game_scores (school_id, class_id, student_id, player_name, player_role, game, score, detail, created_at) VALUES (?, 0, ?, ?, 'student', 'teamquiz', ?, ?, ?)")
+              .bind(schoolId, Number(cr.student_id || 0), String(cr.student_name || ""), Number(cr.c || 0) * 20, "کوییز تیمی «" + String(row.title || "") + "»", nowIso())
+              .run();
+          }
+        }
+      }
+    }
+    // امتیاز تیم‌ها
+    const rows = ((await db.prepare("SELECT team, SUM(correct) AS c FROM ms_team_answers WHERE quiz_id = ? GROUP BY team").bind(row.id).all()).results || []) as any[];
+    const scoreMap: any = {};
+    for (const r of rows) scoreMap[String(r.team || "")] = Number(r.c || 0);
+    const scoreboard = (teams || []).map((t: any) => ({ name: t.name, score: Number(scoreMap[t.name] || 0), members: (t.ids || []).length }));
+    const q = status === "active" && qIndex >= 0 && questions[qIndex] ? questions[qIndex] : null;
+    const myAnsRow: any = q ? await db.prepare("SELECT answer FROM ms_team_answers WHERE quiz_id = ? AND q_index = ? AND student_id = ?").bind(row.id, qIndex, me).first() : null;
+    const joined = (teams || []).reduce((a: any, t: any) => a + ((t.ids || []).length), 0);
+    return jsonOut({
+      quiz: {
+        id: Number(row.id), status, title: String(row.title || ""), qIndex, total: questions.length,
+        question: q ? { text: q.text, options: q.options } : null,
+        myAnswer: myAnsRow ? Number(myAnsRow.answer) : null,
+        endsIn: row.q_ends_at ? Math.max(0, Math.round((new Date(String(row.q_ends_at)).getTime() - Date.now()) / 1000)) : 0,
+        myTeam, joined, scoreboard, isManager: isTeacher || isAdmin || isSuper,
+      },
+    });
+  }
+
+  if (path === "/api/ms/game/teamquiz/answer" && request.method === "POST") {
+    const row: any = await tqActiveRow();
+    if (!row || String(row.status) !== "active") return jsonOut({ error: "کوییز فعال نیست." }, 400);
+    const body = (await request.json().catch(() => ({}))) as any;
+    const me = Number(tok.studentId || 0);
+    if (!isStudent || !me) return jsonOut({ error: "فقط دانش‌آموزان پاسخ می‌دهند." }, 403);
+    const { teams, questions } = tqParse(row);
+    const qIndex = (row.q_index == null ? -1 : Number(row.q_index));
+    if (qIndex < 0 || !questions[qIndex]) return jsonOut({ error: "سوالی در جریان نیست." }, 400);
+    const answer = Math.min(Math.max(Number(body.answer || 0), 0), 3);
+    let myTeam = "";
+    for (const t of teams) if ((t.ids || []).indexOf(me) >= 0) myTeam = t.name;
+    if (!myTeam) return jsonOut({ error: "اول به کوییز بپیوند." }, 400);
+    const dup: any = await db.prepare("SELECT id FROM ms_team_answers WHERE quiz_id = ? AND q_index = ? AND student_id = ?").bind(row.id, qIndex, me).first();
+    if (dup) return jsonOut({ error: "قبلاً پاسخ داده‌ای." }, 409);
+    const correct = Number(questions[qIndex].correct) === answer ? 1 : 0;
+    await db
+      .prepare("INSERT INTO ms_team_answers (quiz_id, school_id, student_id, student_name, team, q_index, answer, correct, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(row.id, schoolId, me, String(tok.name || ""), myTeam, qIndex, answer, correct, nowIso())
+      .run();
+    return jsonOut({ ok: true, correct });
+  }
+
+  if (path === "/api/ms/game/teamquiz/next" && request.method === "POST") {
+    if (!(isTeacher || isAdmin || isSuper)) return jsonOut({ error: "فقط معلم/مدیر." }, 403);
+    const row: any = await tqActiveRow();
+    if (!row) return jsonOut({ error: "کوییزی نیست." }, 404);
+    const { questions } = tqParse(row);
+    const nextIdx = (row.q_index == null ? -1 : Number(row.q_index)) + 1;
+    if (nextIdx >= questions.length) return jsonOut({ error: "سوالی باقی نمانده؛ کوییز را تمام کنید." }, 400);
+    const st = nextIdx === 0 ? "active" : String(row.status);
+    await db.prepare("UPDATE ms_team_quiz SET status = ?, q_index = ?, q_ends_at = ?, updated_at = ? WHERE id = ?").bind(st, nextIdx, new Date(Date.now() + 45000).toISOString(), nowIso(), row.id).run();
+    return jsonOut({ ok: true, qIndex: nextIdx });
+  }
+
+  if (path === "/api/ms/game/teamquiz/finish" && request.method === "POST") {
+    if (!(isTeacher || isAdmin || isSuper)) return jsonOut({ error: "فقط معلم/مدیر." }, 403);
+    const row: any = await tqActiveRow();
+    if (!row) return jsonOut({ error: "کوییزی نیست." }, 404);
+    await db.prepare("UPDATE ms_team_quiz SET status = 'finished', updated_at = ? WHERE id = ?").bind(nowIso(), row.id).run();
+    const corr = ((await db.prepare("SELECT student_id, student_name, SUM(correct) AS c FROM ms_team_answers WHERE quiz_id = ? GROUP BY student_id, student_name").bind(row.id).all()).results || []) as any[];
+    for (const cr of corr) {
+      await db
+        .prepare("INSERT INTO ms_game_scores (school_id, class_id, student_id, player_name, player_role, game, score, detail, created_at) VALUES (?, 0, ?, ?, 'student', 'teamquiz', ?, ?, ?)")
+        .bind(schoolId, Number(cr.student_id || 0), String(cr.student_name || ""), Number(cr.c || 0) * 20, "کوییز تیمی «" + String(row.title || "") + "»", nowIso())
+        .run();
+    }
+    return jsonOut({ ok: true, scored: corr.length });
   }
 
   // ---- 🤖 ابزارهای هوشمند یادگیری (کارگاه) ----

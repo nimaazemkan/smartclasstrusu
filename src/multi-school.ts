@@ -385,6 +385,19 @@ async function ensureSchoolTablesInner(db: D1Database): Promise<void> {
         ts TEXT
       )`)
       .run();
+  await db
+    .prepare(`CREATE TABLE IF NOT EXISTS ms_gallery (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL,
+      class_id INTEGER NOT NULL DEFAULT 0,
+      title TEXT DEFAULT '',
+      photo_b64 TEXT DEFAULT '',
+      thumb_b64 TEXT DEFAULT '',
+      uploaded_by TEXT DEFAULT '',
+      uploaded_role TEXT DEFAULT '',
+      created_at TEXT
+    )`)
+    .run();
   await db.prepare("CREATE TABLE IF NOT EXISTS ms_questions (id INTEGER PRIMARY KEY AUTOINCREMENT, school_id INTEGER, class_id INTEGER DEFAULT 0, subject TEXT DEFAULT '', chapter TEXT DEFAULT '', qtype TEXT DEFAULT 'mcq', text TEXT DEFAULT '', options TEXT DEFAULT '[]', answer TEXT DEFAULT '', created_by TEXT DEFAULT '', created_at TEXT DEFAULT '')").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS ms_exams (id INTEGER PRIMARY KEY AUTOINCREMENT, school_id INTEGER, class_id INTEGER, title TEXT DEFAULT '', subject TEXT DEFAULT '', question_ids TEXT DEFAULT '[]', duration_min INTEGER DEFAULT 20, start_at TEXT DEFAULT '', end_at TEXT DEFAULT '', status TEXT DEFAULT 'draft', created_by TEXT DEFAULT '', created_at TEXT DEFAULT '', published_at TEXT DEFAULT '')").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS ms_exam_attempts (id INTEGER PRIMARY KEY AUTOINCREMENT, school_id INTEGER, exam_id INTEGER, student_id INTEGER, answers TEXT DEFAULT '{}', manual_scores TEXT DEFAULT '{}', score REAL DEFAULT 0, max_score REAL DEFAULT 0, auto_score REAL DEFAULT 0, started_at TEXT DEFAULT '', submitted_at TEXT DEFAULT '', status TEXT DEFAULT 'in_progress', late INTEGER DEFAULT 0)").run();
@@ -933,7 +946,7 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
       const approve = decision !== "reject";
       const defaultPts = kind === "lab" ? 10 : 5;
       const givePoints = async (sid: number, pts: number, reason: string) => {
-        if (pts > 0) {
+        if (pts !== 0) {
           await db
             .prepare("INSERT INTO ms_points (school_id, class_id, student_id, delta, reason, created_by, created_at) VALUES (?, (SELECT class_id FROM ms_students WHERE id = ?), ?, ?, ?, ?, ?)")
             .bind(schoolId, sid, sid, pts, reason, "معلم (تلگرام)", nowIso())
@@ -943,6 +956,7 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
       };
       let done = false;
       let studentId = 0;
+      let extraNotify = "";
       if (kind === "mission") {
         const m: any = await db.prepare("SELECT * FROM ms_missions WHERE id = ? AND school_id = ?").bind(id, schoolId).first();
         if (m && m.status !== "approved") {
@@ -979,19 +993,32 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
         }
       } else if (kind === "hw") {
         const sub: any = await db.prepare("SELECT * FROM ms_submissions WHERE id = ? AND school_id = ?").bind(id, schoolId).first();
-        if (sub && !String(sub.reviewed_at || "")) {
+        if (sub) {
+          // تایید = +1 امتیاز؛ ⭐ +1/+3/+5 = امتیاز دلخواه؛ رد = صفر (با منطق تفاوت، بدون دوباره‌شماری)
+          const hwScore = decision === "reject" ? 0 : decision === "p1" ? 1 : decision === "p3" ? 3 : decision === "p5" ? 5 : 1;
+          const hwFb = decision === "reject" ? "❌ نیاز به ارسال مجدد" : "✅ تایید شد — آفرین!";
+          const mkReason = "نمره تکلیف #" + id;
+          const prevRow: any = await db.prepare("SELECT COALESCE(SUM(delta),0) AS tot FROM ms_points WHERE school_id = ? AND reason = ?").bind(schoolId, mkReason).first();
+          const prevAwarded = Number(prevRow?.tot || 0);
+          const ptsDelta = hwScore - prevAwarded;
           await db
-            .prepare("UPDATE ms_submissions SET reviewed_at = ?, feedback = ? WHERE id = ?")
-            .bind(nowIso(), decision === "reject" ? "❌ نیاز به ارسال مجدد" : "✅ تایید از تلگرام", id)
+            .prepare("UPDATE ms_submissions SET score = ?, feedback = ?, reviewed_at = ? WHERE id = ?")
+            .bind(hwScore, hwFb, nowIso(), id)
             .run();
-          try { await db.prepare("UPDATE homework SET feedback = ? WHERE ms_sub_id = ?").bind(decision === "reject" ? "❌ نیاز به ارسال مجدد" : "✅ تایید از تلگرام", id).run(); } catch {}
+          try { await db.prepare("UPDATE homework SET score = ?, feedback = ? WHERE ms_sub_id = ?").bind(hwScore, hwFb, id).run(); } catch {}
+          if (ptsDelta !== 0 && Number(sub.student_id) > 0) {
+            await givePoints(Number(sub.student_id), ptsDelta, mkReason);
+          }
           studentId = Number(sub.student_id);
           done = true;
+          extraNotify = decision === "reject"
+            ? "❌ تکلیف شما نیاز به ارسال مجدد دارد." + (hwScore === 0 && prevAwarded !== 0 ? "" : "")
+            : "✅ تکلیف شما تایید شد! 🎉\n⭐ امتیاز: " + hwScore + (ptsDelta !== 0 ? "\n📥 " + (ptsDelta > 0 ? "+" : "") + ptsDelta + " به مجموع امتیازاتت اضافه شد" : "");
         }
       }
       await msTgAnswerCallback(token, cb.id, done ? (approve ? "✅ تایید شد" : "❌ رد شد") : "قبلاً بررسی شده بود");
       if (done && studentId) {
-        await msTgNotifyStudent(db, deps, schoolId, studentId, approve ? "✅ درخواست شما در تلگرام تایید شد 🎉" : "❌ درخواست شما رد شد.");
+        await msTgNotifyStudent(db, deps, schoolId, studentId, extraNotify || (approve ? "✅ درخواست شما در تلگرام تایید شد 🎉" : "❌ درخواست شما رد شد."));
       }
       return true;
     }
@@ -1066,9 +1093,12 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
     const msStripMenu = (x: string): string => String(x || "").replace(/[^\u0600-\u06FF0-9A-Za-z]+/g, "");
     const msMenuSet = new Set(["پرسش و پاسخ", "رقابت و جوایز", "کارگاه یادگیری", "امتیاز من", "رتبه من", "ارسال تکلیف", "تاریخچه من", "نشانهای من", "استریک من", "نمودار من", "تولد من", "سطح من", "پنل من", "راهنما", "ماموریت روز", "ابزارهای هوشمند کلاس", "لیست", "رتبهبندی", "تکالیف", "غایبین", "ددلاینها", "اکسل", "نمودار", "برنده", "استریکها", "تولدها", "گزارش هفتگی", "کوییز", "کوییزAI", "کوییز چندتایی", "کوییز از PDFمتن", "قرعهکشی", "ارسال همگانی", "انگیزشی", "ریست", "شروع", "کمک", "تکلیف جدید", "کارنامه", "پروفایل", "سطرحم", "دعوت"].map((x) => msStripMenu(x)));
     const isMenuText = Boolean(text && (text.trim().startsWith("/") || msMenuSet.has(msStripMenu(text)) || msStripMenu(text).length < 2));
+    // گفت‌وگوی معمولی (سلام و احوالپرسی) هرگز تکلیف نیست — طبق الزام «casual chat not homework»
+    const msCasualSet = new Set(["سلام", "سلام علیک", "سلام علیکم", "علیک سلام", "خوبی", "خوبم", "مرسی", "ممنون", "متشکرم", "خداحافظ", "بای", "شب بخیر", "صبح بخیر", "عصر بخیر", "احوال", "احوالت", "چطوری", "چخبر", "خسته نباشید", "زنده باشی", "موفق باشی", "خیلی خوب", "عالی"].map((x) => msStripMenu(x)));
+    const isCasualText = Boolean(text && msCasualSet.has(msStripMenu(text)));
     const chatType = String(msg.chat?.type || "");
     const hwKeyword = /(تکلیف|تمرین|انشا|صفحه|جزوه)/.test(String(text || ""));
-    const isTextHw = Boolean(text && !isMenuText && (chatType === "private" || hwKeyword));
+    const isTextHw = Boolean(text && !isMenuText && !isCasualText && (chatType === "private" || hwKeyword));
     if (isPhotoMsg || vidObj || audioObj || isTextHw) {
       try {
         // ===== اگر فرستنده در گفت‌وگوی معلق است (ثبت تولد، پرسش هوشمند، ثبت‌نام، ارسال مدرک...) این پیام «تکلیف» نیست =====
@@ -1170,13 +1200,14 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
             let sentAny = false;
             const msHwKindLabel = (): string => ({ photo: "📷 عکس", video: "🎥 ویدیو", audio: "🎤 پیام صوتی", text: "📝 متن" } as any)[mediaKind] || "تکلیف";
             try {
-              if (!mgShouldNotify()) {
-                try { await msMirrorLegacyHw(db, { userId: senderId, name: st ? String(st.name || "") : String(senderName || "").trim(), type: msHwKindLabel(), contentText: capText, tgFileId: fileId, mediaKind, msSubId: subId }); } catch {}
-                return true;
+              // تاییدیه‌ی دانش‌آموز فقط یک بار برای هر آلبوم؛ ولی برای معلم «هر تکلیف» جداگانه می‌رود
+              // تا هیچ عکس/ویسی از چشم معلم جا نماند (الزام: هر تکلیف در تلگرام و اپ دیده شود)
+              const firstInAlbum = mgShouldNotify();
+              if (firstInAlbum) {
+                try {
+                  await msTgSend(msToken, chatId, "✅ " + msHwKindLabel() + " شما دریافت شد! 🌟" + (st ? "" : "\n⚠️ حساب شما هنوز با کلاس لینک نشده؛ معلم به‌زودی آن را به نامت وصل می‌کند."));
+                } catch {}
               }
-              try {
-                await msTgSend(msToken, chatId, "✅ " + msHwKindLabel() + " شما دریافت شد! 🌟" + (st ? "" : "\n⚠️ حساب شما هنوز با کلاس لینک نشده؛ معلم به‌زودی آن را به نامت وصل می‌کند."));
-              } catch {}
               const rowsT = await db.prepare("SELECT tg_id FROM ms_teachers WHERE school_id = ?").bind(msSchool).all();
               let targets = Array.from(new Set(((rowsT.results || []) as any[]).map((r) => String(r.tg_id || "")).filter(Boolean)));
               if (!targets.length) {
@@ -1184,8 +1215,12 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
                 if (sc?.admin_tg_id) targets.push(String(sc.admin_tg_id));
               }
               const kb = [[
-                { text: "✅ تایید", callback_data: `ms:ap:${msSchool}:hw:${subId}:approve` },
+                { text: "✅ تایید (+1⭐)", callback_data: `ms:ap:${msSchool}:hw:${subId}:approve` },
                 { text: "❌ رد", callback_data: `ms:ap:${msSchool}:hw:${subId}:reject` },
+              ], [
+                { text: "⭐ +1", callback_data: `ms:ap:${msSchool}:hw:${subId}:p1` },
+                { text: "⭐ +3", callback_data: `ms:ap:${msSchool}:hw:${subId}:p3` },
+                { text: "⭐ +5", callback_data: `ms:ap:${msSchool}:hw:${subId}:p5` },
               ]];
               for (const chatIdT of targets) {
                 try {
@@ -1222,12 +1257,11 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
             } catch (e) {
               /* بی‌صدا */
             }
+            // آینه‌ی همیشگی به سامانه‌ی قدیمی: هر تکلیف باید در هر دو سامانه دیده شود
             try {
-              if (sentAny || mediaKind === "audio" || mediaKind === "video") {
-                await msMirrorLegacyHw(db, { userId: senderId, name: st ? String(st.name || "") : String(senderName || "").trim(), type: msHwKindLabel(), contentText: capText, tgFileId: fileId, mediaKind, msSubId: subId });
-              }
+              await msMirrorLegacyHw(db, { userId: senderId, name: st ? String(st.name || "") : String(senderName || "").trim(), type: msHwKindLabel(), contentText: capText, tgFileId: fileId, mediaKind, msSubId: subId });
             } catch {}
-            return sentAny;
+            return true;
           };
           const whoPre = st ? "" : "👤 " + (String(senderName || "").trim() || "کاربر " + (senderId || "ناشناس")) + " (⚠️ شناسایی‌نشده) — ";
           const notifyUnassigned = async (): Promise<void> => {
@@ -2584,6 +2618,63 @@ export async function handleMultiSchoolRequest(
           (fbTxt ? "\n💬 " + fbTxt : "")
       );
       return jsonOut({ ok: true, pointsAdded: stuId > 0 ? ptsDelta : 0, assigned: assignId > 0 ? stuId : 0 });
+    }
+
+    // ---- ✅ تصحیح گروهی «تکالیف یک روزِ یک دانش‌آموز»: یک بازخورد + یک امتیاز برای کل گروه ----
+    if (path === "/api/ms/teacher/review-group" && request.method === "POST") {
+      const body = (await request.json().catch(() => ({}))) as any;
+      const ids: number[] = (Array.isArray(body.ids) ? body.ids : []).map((x: any) => Number(x) || 0).filter((x: number) => x > 0).slice(0, 60);
+      if (!ids.length) return jsonOut({ error: "تکلیفی انتخاب نشده است." }, 400);
+      const scoreRaw = body.score === undefined || body.score === null || String(body.score).trim() === "" ? null : msNum(body.score);
+      const fbTxt = String(body.feedback || "").trim();
+      const subs: any[] = [];
+      for (const sid of ids) {
+        const s2: any = await db.prepare("SELECT * FROM ms_submissions WHERE id = ? AND school_id = ?").bind(sid, schoolId).first();
+        if (s2) subs.push(s2);
+      }
+      if (!subs.length) return jsonOut({ error: "تکلیفی یافت نشد." }, 404);
+      const primary = Number(subs[0].id);
+      let stuId = Number(subs[0].student_id) || 0;
+      const clsId = Number(subs[0].class_id) || 0;
+      if (clsId > 0) {
+        const cls = await assertClass(clsId);
+        if (!cls) return jsonOut({ error: "این کلاس در اختیار شما نیست." }, 403);
+      }
+      for (const s2 of subs) {
+        await db.prepare("UPDATE ms_submissions SET feedback = ?, reviewed_at = ? WHERE id = ?").bind(fbTxt, nowIso(), Number(s2.id)).run();
+        try { await db.prepare("UPDATE homework SET feedback = ? WHERE ms_sub_id = ?").bind(fbTxt, Number(s2.id)).run(); } catch {}
+      }
+      if (scoreRaw !== null) {
+        await db.prepare("UPDATE ms_submissions SET score = ? WHERE id = ?").bind(scoreRaw, primary).run();
+        try { await db.prepare("UPDATE homework SET score = ? WHERE ms_sub_id = ?").bind(scoreRaw, primary).run(); } catch {}
+      }
+      // امتیاز کل گروه فقط یک بار ثبت می‌شود (با منطق تفاوت برای ویرایش بعدی — بدون دوباره‌شماری)
+      let ptsDelta = 0;
+      if (scoreRaw !== null && stuId > 0) {
+        const mkReason = "نمره تکلیف #" + primary;
+        const prevRow: any = await db.prepare("SELECT COALESCE(SUM(delta),0) AS tot FROM ms_points WHERE school_id = ? AND reason = ?").bind(schoolId, mkReason).first();
+        ptsDelta = Math.round((scoreRaw - Number(prevRow?.tot || 0)) * 100) / 100;
+        if (ptsDelta !== 0) {
+          await db
+            .prepare("INSERT INTO ms_points (school_id, class_id, student_id, delta, reason, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+            .bind(schoolId, clsId, stuId, ptsDelta, mkReason, "معلم", nowIso())
+            .run();
+          await msSyncLegacyScore(db, stuId, ptsDelta);
+        }
+      }
+      if (stuId > 0) {
+        await msTgNotifyStudent(
+          db,
+          deps,
+          schoolId,
+          stuId,
+          "✅ تکالیف روز " + String(subs[0].created_at || "").split("T")[0] + " (" + subs.length + " مورد) تصحیح شد!" +
+            (scoreRaw !== null ? "\n⭐ امتیاز: " + scoreRaw : "") +
+            (ptsDelta !== 0 ? "\n📥 " + (ptsDelta > 0 ? "+" : "") + ptsDelta + " به مجموع امتیازاتت اضافه شد" : "") +
+            (fbTxt ? "\n💬 " + fbTxt : "")
+        );
+      }
+      return jsonOut({ ok: true, pointsAdded: ptsDelta, reviewed: subs.length });
     }
 
     if (path === "/api/ms/teacher/submission/delete" && request.method === "POST") {
@@ -4650,6 +4741,77 @@ export async function handleMultiSchoolRequest(
     const stId = Number(tok.studentId || 0);
     const rows = await db.prepare("SELECT * FROM ms_certificates WHERE student_id = ? AND school_id = ? ORDER BY id DESC LIMIT 20").bind(stId, schoolId).all();
     return jsonOut({ certificates: (rows.results || []).map((c: any) => ({ id: Number(c.id), title: c.title, body: c.body, date: String(c.created_at || "").split("T")[0] })) });
+  }
+
+  // ---- 📸 گالری خاطرات سال تحصیلی (همه نقش‌ها — طبق انتخاب کاربر: همه آزادانه عکس می‌گذارند) ----
+  const galRoleOf = (): string => (isStudent ? "student" : isParent ? "parent" : isTeacher ? "teacher" : "admin");
+  const galRoleLabel = (r: string): string => ({ student: "🎓", parent: "👪", teacher: "👨‍🏫", admin: "🏫" } as any)[r] || "👤";
+  if (path === "/api/ms/gallery/list" && request.method === "GET") {
+    const page = Math.max(0, Number(url.searchParams.get("page") || 0));
+    const per = 48;
+    const rows = await db
+      .prepare("SELECT id, title, thumb_b64, uploaded_by, uploaded_role, created_at FROM ms_gallery WHERE school_id = ? ORDER BY id DESC LIMIT ? OFFSET ?")
+      .bind(schoolId, per, page * per)
+      .all();
+    const total: any = await db.prepare("SELECT COUNT(*) c FROM ms_gallery WHERE school_id = ?").bind(schoolId).first();
+    return jsonOut({
+      photos: ((rows.results || []) as any[]).map((r) => ({
+        id: Number(r.id),
+        title: String(r.title || ""),
+        thumb: String(r.thumb_b64 || ""),
+        by: String(r.uploaded_by || ""),
+        role: String(r.uploaded_role || ""),
+        date: String(r.created_at || "").split("T")[0],
+      })),
+      total: Number(total?.c || 0),
+      page,
+      per,
+    });
+  }
+
+  if (path === "/api/ms/gallery/photo" && request.method === "GET") {
+    const id = Number(url.searchParams.get("id") || 0);
+    const r: any = await db.prepare("SELECT photo_b64, title FROM ms_gallery WHERE id = ? AND school_id = ?").bind(id, schoolId).first();
+    if (!r) return jsonOut({ error: "عکس یافت نشد." }, 404);
+    return jsonOut({ photo: String(r.photo_b64 || ""), title: String(r.title || "") });
+  }
+
+  if (path === "/api/ms/gallery/upload" && request.method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as any;
+    const title = String(body.title || "").trim().slice(0, 120);
+    const photos = Array.isArray(body.photos) ? body.photos.slice(0, 8) : [];
+    if (!photos.length) return jsonOut({ error: "حداقل یک عکس انتخاب کنید." }, 400);
+    const whoName = String(tok.name || "کاربر").slice(0, 60);
+    const whoRole = galRoleOf();
+    const clsId = Number(tok.classId || 0);
+    let saved = 0;
+    for (const pg of photos) {
+      const photo = String((pg && pg.photo) || "");
+      let thumb = String((pg && pg.thumb) || "");
+      if (!photo.startsWith("data:image/")) continue;
+      if (photo.length > 1600000) continue;
+      if (!thumb.startsWith("data:image/")) thumb = photo;
+      if (thumb.length > 300000) thumb = photo;
+      await db
+        .prepare("INSERT INTO ms_gallery (school_id, class_id, title, photo_b64, thumb_b64, uploaded_by, uploaded_role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(schoolId, clsId, title, photo, thumb, whoName, whoRole, nowIso())
+        .run();
+      saved++;
+    }
+    if (!saved) return jsonOut({ error: "عکس‌ها نامعتبر یا حجیم بودند (حداکثر ۱.۶ مگابایت هر عکس)." }, 400);
+    return jsonOut({ ok: true, saved });
+  }
+
+  if (path === "/api/ms/gallery/delete" && request.method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as any;
+    const id = Number(body.id || 0);
+    const r: any = await db.prepare("SELECT id, uploaded_by, uploaded_role FROM ms_gallery WHERE id = ? AND school_id = ?").bind(id, schoolId).first();
+    if (!r) return jsonOut({ error: "عکس یافت نشد." }, 404);
+    const canAll = isTeacher || isAdmin || isSuper;
+    const isOwn = String(r.uploaded_role) === galRoleOf() && String(r.uploaded_by) === String(tok.name || "");
+    if (!canAll && !isOwn) return jsonOut({ error: "فقط معلم/مدیر یا خود فرستنده می‌تواند حذف کند." }, 403);
+    await db.prepare("DELETE FROM ms_gallery WHERE id = ?").bind(id).run();
+    return jsonOut({ ok: true });
   }
 
   // ---- 🤖 ابزارهای هوشمند یادگیری (کارگاه) ----

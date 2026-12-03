@@ -346,6 +346,7 @@ const SCHOOL_JS = String.raw`
         { id: "live", icon: "🎥", label: "کلاس آنلاین" },
         { id: "quiz", icon: "🎮", label: "رقابت" },
         { id: "history", icon: "📜", label: "سوابق" },
+        { id: "gallery", icon: "📸", label: "گالری" },
         { id: "pass", icon: "👤", label: "پروفایل" }
       ],
       parent: [
@@ -353,6 +354,7 @@ const SCHOOL_JS = String.raw`
         { id: "att", icon: "📅", label: "حضور و تکالیف" },
         { id: "certs", icon: "🏅", label: "افتخارات" },
         { id: "chat", icon: "💬", label: "ارتباط با معلم" },
+        { id: "gallery", icon: "📸", label: "گالری" },
         { id: "pass", icon: "👤", label: "پروفایل" }
       ],
       teacher: [
@@ -363,6 +365,7 @@ const SCHOOL_JS = String.raw`
         { id: "ai", icon: "🤖", label: "ابزار هوش" },
         { id: "class", icon: "🏆", label: "کلاس و کدها" },
         { id: "pchat", icon: "💬", label: "پیام اولیا" },
+        { id: "gallery", icon: "📸", label: "گالری" },
         { id: "pass", icon: "👤", label: "پروفایل" }
       ],
       admin: [
@@ -374,6 +377,7 @@ const SCHOOL_JS = String.raw`
         { id: "class", icon: "🏆", label: "کلاس و کدها" },
         { id: "pchat", icon: "💬", label: "پیام اولیا" },
         { id: "admin", icon: "🏫", label: "مدیریت" },
+        { id: "gallery", icon: "📸", label: "گالری" },
         { id: "pass", icon: "👤", label: "پروفایل" }
       ],
       super: [
@@ -691,6 +695,9 @@ const SCHOOL_JS = String.raw`
         } else if (activeTab === "history") {
           await renderHistory(main);
           return;
+        } else if (activeTab === "gallery") {
+          await renderGallery(main);
+          return;
         } else if (activeTab === "att" && session.role === "parent") {
           await renderParentAtt(main);
           return;
@@ -795,6 +802,9 @@ const SCHOOL_JS = String.raw`
           return;
         } else if (activeTab === "classchat") {
           await renderClassChat(main);
+          return;
+        } else if (activeTab === "gallery") {
+          await renderGallery(main);
           return;
         } else if (activeTab === "pchat" || activeTab === "msgm") {
           await renderMsgM(main);
@@ -1550,18 +1560,228 @@ const SCHOOL_JS = String.raw`
         '</div>';
     }
 
+    // ===== نمایش عکس با زوم کامل: نیشگون (Pinch) در موبایل، اسکرول ماوس، دوبار کلیک، و کشیدن برای جابه‌جایی =====
     function viewPhoto(src) {
       if (!src) return;
-      var ov = document.getElementById("photoOverlay");
-      if (!ov) {
-        ov = document.createElement("div");
-        ov.id = "photoOverlay";
-        ov.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.92);z-index:5000;display:flex;align-items:center;justify-content:center;cursor:pointer;";
-        ov.onclick = function () { ov.style.display = "none"; };
-        document.body.appendChild(ov);
+      var old = document.getElementById("photoOverlay");
+      if (old) old.remove();
+      var ov = document.createElement("div");
+      ov.id = "photoOverlay";
+      ov.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.94);z-index:5000;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none;";
+      ov.innerHTML =
+        '<img id="zoomImg" src="' + src + '" style="max-width:94%;max-height:84vh;border-radius:12px;transform-origin:center center;will-change:transform;user-select:none;-webkit-user-drag:none;cursor:zoom-in;" alt="" />' +
+        '<button id="zoomClose" style="position:absolute;top:14px;left:14px;width:44px;height:44px;border-radius:50%;border:none;background:rgba(255,255,255,0.16);color:#fff;font-size:20px;cursor:pointer;">✕</button>' +
+        '<a id="zoomDl" href="' + src + '" download="photo.jpg" style="position:absolute;top:14px;right:14px;width:44px;height:44px;border-radius:50%;background:rgba(255,255,255,0.16);color:#fff;font-size:19px;cursor:pointer;display:flex;align-items:center;justify-content:center;text-decoration:none;" title="دانلود">📥</a>' +
+        '<div style="position:absolute;bottom:14px;left:0;right:0;text-align:center;color:rgba(255,255,255,0.72);font-size:11px;pointer-events:none;padding:0 12px;">🔍 دوبار کلیک / اسکرول ماوس / نیشگون برای زوم — برای جابه‌جایی بکشید — ✕ برای بستن</div>';
+      document.body.appendChild(ov);
+      var img = ov.querySelector("#zoomImg");
+      var scale = 1, tx = 0, ty = 0, dragging = false, sx = 0, sy = 0;
+      var pts = new Map();
+      var pinchStart = 0, pinchBase = 1;
+      function apply() {
+        if (scale < 1) scale = 1;
+        if (scale > 6) scale = 6;
+        img.style.transform = "translate(" + tx + "px," + ty + "px) scale(" + scale + ")";
+        img.style.cursor = scale > 1 ? (dragging ? "grabbing" : "grab") : "zoom-in";
       }
-      ov.innerHTML = '<div style="text-align:center;"><img src="' + src + '" style="max-width:96%;max-height:86vh;border-radius:12px;"/><div class="muted" style="margin-top:8px;">برای بستن، کلیک کنید</div></div>';
-      ov.style.display = "flex";
+      ov.querySelector("#zoomClose").onclick = function (e) { e.stopPropagation(); ov.remove(); };
+      ov.onclick = function (e) { if (e.target === ov) ov.remove(); };
+      img.ondblclick = function (e) {
+        e.preventDefault();
+        if (scale > 1) { scale = 1; tx = 0; ty = 0; } else { scale = 2.2; }
+        apply();
+      };
+      img.onwheel = function (e) { e.preventDefault(); scale *= e.deltaY < 0 ? 1.12 : 0.9; apply(); };
+      img.onpointerdown = function (e) {
+        try { img.setPointerCapture(e.pointerId); } catch (e2) {}
+        pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (pts.size === 1) { dragging = true; sx = e.clientX - tx; sy = e.clientY - ty; }
+        else if (pts.size === 2) {
+          var it = Array.from(pts.values());
+          pinchStart = Math.hypot(it[0].x - it[1].x, it[0].y - it[1].y);
+          pinchBase = scale;
+        }
+      };
+      img.onpointermove = function (e) {
+        if (!pts.has(e.pointerId)) return;
+        pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (pts.size === 2 && pinchStart > 0) {
+          var it = Array.from(pts.values());
+          var d = Math.hypot(it[0].x - it[1].x, it[0].y - it[1].y);
+          if (d > 0) { scale = pinchBase * (d / pinchStart); apply(); }
+        } else if (pts.size === 1 && dragging && scale > 1) {
+          tx = e.clientX - sx; ty = e.clientY - sy; apply();
+        }
+      };
+      function upFn(e) { pts.delete(e.pointerId); if (pts.size < 2) pinchStart = 0; if (pts.size === 0) dragging = false; }
+      img.onpointerup = upFn;
+      img.onpointercancel = upFn;
+      apply();
+    }
+
+    // ==================== 📸 گالری خاطرات سال تحصیلی (برای همیشه) ====================
+    var galAll = [];
+    var galPage = 0;
+    var galTotal = 0;
+    var galStaged = [];
+    var GAL_MONTHS = ["", "فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور", "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند"];
+
+    function galMonthLabel(iso) {
+      var j = gregorianToJalali(iso || "");
+      if (!j) return "📅 روزهای دیگر";
+      var parts = j.split("/");
+      var mn = Number(parts[1]) || 0;
+      return "📅 " + (GAL_MONTHS[mn] || "") + " " + (parts[0] || "");
+    }
+
+    function galCanDelete(x) {
+      if (["teacher", "admin", "super"].indexOf(session.role) >= 0) return true;
+      return x.role === session.role && String(x.by || "") === String(session.name || "");
+    }
+
+    function galRenderGrid() {
+      var el = document.getElementById("galGrid");
+      if (!el) return;
+      var groups = {};
+      var order = [];
+      galAll.forEach(function (x) {
+        var k = String(x.date || "").slice(0, 7);
+        if (!groups[k]) { groups[k] = { label: galMonthLabel(x.date), items: [] }; order.push(k); }
+        groups[k].items.push(x);
+      });
+      el.innerHTML = order.map(function (k) {
+        var g = groups[k];
+        return '<div class="section-title">' + esc(g.label) + '</div>' +
+          '<div style="display:flex;flex-wrap:wrap;gap:8px;">' +
+          g.items.map(function (x) {
+            return '<div style="position:relative;width:106px;">' +
+              '<img src="' + x.thumb + '" style="width:106px;height:106px;object-fit:cover;border-radius:12px;cursor:zoom-in;" onclick="galOpen(' + x.id + ')" alt="" />' +
+              (galCanDelete(x) ? '<button onclick="galDelete(' + x.id + ')" style="position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;border:none;background:rgba(0,0,0,0.55);color:#fff;font-size:11px;cursor:pointer;">✕</button>' : '') +
+              (x.title ? '<div class="muted" style="font-size:9.5px;line-height:1.3;margin-top:2px;overflow:hidden;height:24px;">' + esc(x.title) + '</div>' : '') +
+              '<div class="muted" style="font-size:8.5px;">' + esc((x.role === "student" ? "🎓" : x.role === "parent" ? "👪" : x.role === "teacher" ? "👨‍🏫" : "🏫") + " " + (x.by || "")) + '</div>' +
+            '</div>';
+          }).join("") +
+          '</div>';
+      }).join("");
+      var more = document.getElementById("galMore");
+      if (more) {
+        more.innerHTML = (galAll.length < galTotal && galTotal > 0)
+          ? '<button class="btn btn-sm" onclick="galleryLoadMore()">📥 عکس‌های بیشتر (' + galAll.length + " از " + galTotal + ')</button>'
+          : (galAll.length ? '<div class="muted" style="font-size:11px;">همه‌ی ' + galTotal + ' عکس نمایش داده شد 💛</div>' : '');
+      }
+    }
+
+    async function galleryLoadMore(reset) {
+      try {
+        if (reset) { galAll = []; galPage = 0; galTotal = 0; }
+        var d = await api("/api/ms/gallery/list?page=" + galPage);
+        (d.photos || []).forEach(function (x) { galAll.push(x); });
+        galTotal = Number(d.total || 0);
+        galPage++;
+        galRenderGrid();
+      } catch (e) { showToast("❌ " + e.message); }
+    }
+
+    async function renderGallery(main) {
+      galAll = []; galPage = 0; galTotal = 0; galStaged = [];
+      main.innerHTML =
+        '<div class="section-title">📸 گالری خاطرات سال تحصیلی — برای همیشه می‌ماند 💛</div>' +
+        '<div class="card">' +
+          '<div class="muted" style="font-size:12px;margin-bottom:8px;">هرکس می‌تواند عکس‌های خاطرات کلاس را بگذارد؛ عکس‌ها بر اساس ماه گروه‌بندی می‌شوند و برای همیشه ذخیره می‌مانند 🌱</div>' +
+          '<input id="galTitle" class="input" placeholder="عنوان (مثلاً: اردوی پاییزه / روز اول مدرسه) — اختیاری" />' +
+          '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">' +
+            '<button class="btn btn-emerald" onclick="document.getElementById(\'galFile\').click()">➕ افزودن عکس</button>' +
+            '<input id="galFile" type="file" accept="image/*" multiple style="display:none;" onchange="galFilesPicked(this)" />' +
+          '</div>' +
+          '<div id="galPreview" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;"></div>' +
+          '<div id="galPreviewBtns"></div>' +
+        '</div>' +
+        '<div id="galGrid"><div class="card" style="text-align:center;">⏳ در حال بارگذاری...</div></div>' +
+        '<div id="galMore" style="text-align:center;margin:10px 0;"></div>';
+      await galleryLoadMore(true);
+    }
+
+    function compressImg(dataUrl, maxDim, quality, cb) {
+      var img = new Image();
+      img.onload = function () {
+        try {
+          var w = img.width, h = img.height;
+          var sc = Math.min(1, maxDim / Math.max(w, h));
+          var cw = Math.max(1, Math.round(w * sc)), ch = Math.max(1, Math.round(h * sc));
+          var c = document.createElement("canvas");
+          c.width = cw; c.height = ch;
+          c.getContext("2d").drawImage(img, 0, 0, cw, ch);
+          cb(c.toDataURL("image/jpeg", quality));
+        } catch (e) { cb(dataUrl); }
+      };
+      img.onerror = function () { cb(dataUrl); };
+      img.src = dataUrl;
+    }
+
+    function galFilesPicked(input) {
+      var files = Array.prototype.slice.call(input.files || []).slice(0, 8);
+      input.value = "";
+      if (!files.length) return;
+      showToast("⏳ در حال آماده‌سازی عکس‌ها...");
+      var pending = files.length;
+      files.forEach(function (f) {
+        var fr = new FileReader();
+        fr.onload = function () {
+          compressImg(String(fr.result), 1280, 0.82, function (full) {
+            compressImg(String(fr.result), 260, 0.72, function (thumb) {
+              galStaged.push({ photo: full, thumb: thumb });
+              pending--;
+              if (pending === 0) galRenderStaged();
+            });
+          });
+        };
+        fr.readAsDataURL(f);
+      });
+    }
+
+    function galRenderStaged() {
+      var pv = document.getElementById("galPreview");
+      var pb = document.getElementById("galPreviewBtns");
+      if (!pv || !pb) return;
+      pv.innerHTML = galStaged.map(function (g, i) {
+        return '<div style="position:relative;"><img src="' + g.thumb + '" style="width:72px;height:72px;object-fit:cover;border-radius:9px;" alt="" />' +
+          '<button onclick="galStaged.splice(' + i + ',1);galRenderStaged();" style="position:absolute;top:2px;left:2px;width:20px;height:20px;border-radius:50%;border:none;background:rgba(0,0,0,0.55);color:#fff;font-size:10px;cursor:pointer;">✕</button></div>';
+      }).join("");
+      pb.innerHTML = galStaged.length
+        ? '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">' +
+          '<button class="btn btn-emerald" onclick="galUpload()">📤 ثبت ' + galStaged.length + ' عکس در گالری</button>' +
+          '<button class="btn btn-sm" onclick="galStaged=[];galRenderStaged();">انصراف</button></div>'
+        : '';
+    }
+
+    async function galUpload() {
+      try {
+        if (!galStaged.length) return showToast("ابتدا عکس انتخاب کنید");
+        var title = ((document.getElementById("galTitle") || {}).value || "").trim();
+        await api("/api/ms/gallery/upload", { title: title, photos: galStaged });
+        showToast("✅ عکس‌ها در گالری ثبت شد 💛");
+        galStaged = []; galRenderStaged();
+        var ti = document.getElementById("galTitle"); if (ti) ti.value = "";
+        await galleryLoadMore(true);
+      } catch (e) { showToast("❌ " + e.message); }
+    }
+
+    async function galOpen(id) {
+      try {
+        showToast("⏳ در حال باز کردن عکس...");
+        var d = await api("/api/ms/gallery/photo?id=" + id);
+        if (d && d.photo) viewPhoto(d.photo);
+        else showToast("❌ عکس یافت نشد");
+      } catch (e) { showToast("❌ " + e.message); }
+    }
+
+    async function galDelete(id) {
+      try {
+        if (!confirm("این عکس از گالری حذف شود؟")) return;
+        await api("/api/ms/gallery/delete", { id: id });
+        showToast("✅ عکس حذف شد");
+        await galleryLoadMore(true);
+      } catch (e) { showToast("❌ " + e.message); }
     }
 
     function pickHwPhoto(aid, input) {
@@ -2746,6 +2966,63 @@ const SCHOOL_JS = String.raw`
       return String(v == null ? "" : v).replace(/[\u06F0-\u06F9]/g, function (d) { return String.fromCharCode(d.charCodeAt(0) - 0x06F0 + 48); }).replace(/[\u0660-\u0669]/g, function (d) { return String.fromCharCode(d.charCodeAt(0) - 0x0660 + 48); }).replace(/\u066B/g, ".").trim();
     }
 
+    // ===== گروه‌بندی تکالیف آزاد: هر «روزِ هر دانش‌آموز» یک کارت (عکس‌ها کنار هم + یک بازخورد/امتیاز برای کل روز) =====
+    function freeGroupsHtml(rows) {
+      var groups = {};
+      var order = [];
+      rows.forEach(function (x) {
+        var day = String(x.createdAt || "").split("T")[0] || "";
+        var k = String(x.studentId) + "|" + day;
+        if (!groups[k]) { groups[k] = { key: k, name: x.name, day: day, items: [] }; order.push(k); }
+        groups[k].items.push(x);
+      });
+      order.sort(function (a2, b2) {
+        var ga = groups[a2], gb = groups[b2];
+        return (gb.day.localeCompare(ga.day)) || (String(ga.name).localeCompare(String(gb.name)));
+      });
+      if (!order.length) return "";
+      return '<div class="section-title">📅 تکالیف آزاد ارسالی — هر روزِ هر دانش‌آموز در یک کارت</div>' + order.map(function (k) {
+        var g = groups[k];
+        var ids = g.items.map(function (it) { return Number(it.submissionId); });
+        var pendCount = g.items.filter(function (it) { return !it.reviewed; }).length;
+        var pill = pendCount
+          ? '<span class="badge-pill" style="background:rgba(245,158,11,0.2);color:#FCD34D;">' + pendCount + ' مورد در انتظار</span>'
+          : '<span class="badge-pill" style="background:rgba(16,185,129,0.2);color:#6EE7B7;">تصحیح شد ✅</span>';
+        var media = g.items.map(function (it) {
+          var out = "";
+          if (it.photo) out += '<img src="' + it.photo + '" style="width:104px;height:104px;object-fit:cover;border-radius:10px;cursor:zoom-in;margin:3px;" onclick="viewPhoto(this.src)" alt="" />';
+          if (it.video) out += '<video src="' + it.video + '" controls style="width:100%;max-height:210px;border-radius:10px;margin:4px 0;"></video>';
+          if (it.audio) out += '<audio src="' + it.audio + '" controls style="width:100%;height:40px;margin:4px 0;"></audio>';
+          if (it.text) out += '<div style="width:100%;padding:7px 9px;background:var(--surface-2);border-radius:9px;font-size:12px;margin:3px 0;">✍️ ' + esc(it.text) + (it.reviewed && it.feedback ? ' <span class="muted">— ' + esc(it.feedback) + '</span>' : '') + '</div>';
+          return out;
+        }).join("");
+        return '<div class="card">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+            '<b>👤 ' + esc(g.name) + '</b>' +
+            '<span class="muted" style="font-size:11.5px;">📅 ' + esc(g.day ? gregorianToJalali(g.day) : "نامشخص") + ' — ' + g.items.length + ' مورد</span>' +
+            pill +
+          '</div>' +
+          '<div style="display:flex;flex-wrap:wrap;gap:4px;margin:8px 0;">' + media + '</div>' +
+          '<div style="display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap;">' +
+            '<input id="grpScore_' + k + '" class="input" type="text" inputmode="decimal" dir="ltr" placeholder="⭐ امتیاز" style="width:95px;margin:0;" value="" />' +
+            '<input id="grpFb_' + k + '" class="input" placeholder="بازخورد برای کل این روز..." style="flex:1;min-width:150px;margin:0;" />' +
+            '<button class="btn btn-emerald btn-sm" onclick="saveReviewGroup(\'' + k + '\',[' + ids.join(",") + '])">✅ ثبت بازخورد + امتیاز</button>' +
+          '</div>' + fbPresetsHtml("grpFb_" + k) + '</div>';
+      }).join("");
+    }
+
+    async function saveReviewGroup(key, ids) {
+      try {
+        var rawScore = normDigitsC((document.getElementById("grpScore_" + key) || {}).value);
+        var fb = ((document.getElementById("grpFb_" + key) || {}).value || "").trim();
+        if (!rawScore && !fb) return showToast("⭐ امتیاز یا 💬 بازخورد را وارد کنید");
+        var rv = await api("/api/ms/teacher/review-group", { ids: ids, score: rawScore ? Number(rawScore) : null, feedback: fb });
+        var pa = Number(rv && typeof rv.pointsAdded === "number" ? rv.pointsAdded : 0);
+        showToast("✅ بازخورد و امتیاز برای کل این روز ثبت شد." + (pa !== 0 ? " ⭐ " + (pa > 0 ? "+" : "") + pa + " به مجموع امتیازات اضافه شد" : ""));
+        renderApp();
+      } catch (e) { showToast("❌ " + e.message); }
+    }
+
     async function saveReview(submissionId) {
       try {
         var rawScore = normDigitsC((document.getElementById("revScore_" + submissionId) || {}).value);
@@ -3821,8 +4098,15 @@ const SCHOOL_JS = String.raw`
         for (var ai = 0; ai < asgList.length; ai++) {
           var a = asgList[ai];
           var sd = subsAll[ai] || { submissions: [] };
-          var rows = (sd.submissions || []).filter(function (x) { return x.submitted; }).sort(function (p2, q2) { return (p2.reviewed === q2.reviewed) ? 0 : (p2.reviewed ? 1 : -1); }).slice(0, 14);
+          var rows = (sd.submissions || []).filter(function (x) { return x.submitted; });
           if (!rows.length) continue;
+          if (Number(a.id) === 0) {
+            // تکالیف آزاد: گروه‌بندی «هر روزِ هر دانش‌آموز» در یک کارت — دیدن و بازخورد یک‌جا
+            subSections += freeGroupsHtml(rows.filter(function (x) { return Number(x.studentId) > 0; }));
+            rows = rows.filter(function (x) { return Number(x.studentId) === 0; });
+            if (!rows.length) continue;
+          }
+          rows = rows.sort(function (p2, q2) { return (p2.reviewed === q2.reviewed) ? 0 : (p2.reviewed ? 1 : -1); }).slice(0, 14);
           subSections += rows.map(function (x) {
             return '<div class="card">' +
               '<b>👤 ' + esc(x.name) + '</b> — 📚 ' + esc(a.title) +

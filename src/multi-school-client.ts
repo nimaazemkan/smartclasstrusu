@@ -1601,22 +1601,23 @@ const SCHOOL_JS = String.raw`
           '<div id="zTagList" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px;"></div>' +
         '</div>';
       document.body.appendChild(ov);
-      var img = document.getElementById("#zoomImg");
-      var wrap = document.getElementById("#zoomWrap");
-      var marksBox = document.getElementById("#zoomMarks");
+      var img = document.getElementById("zoomImg");
+      var wrap = document.getElementById("zoomWrap");
+      var marksBox = document.getElementById("zoomMarks");
       var scale = 1, tx = 0, ty = 0, dragging = false, sx = 0, sy = 0;
       var pts = new Map();
       var pinchStart = 0, pinchBase = 1, movedFar = false, downX = 0, downY = 0;
 
       function renderMarks() {
         marksBox.innerHTML = tags.map(function (t, i) {
+          if (t.x === undefined || t.x === null || t.y === undefined || t.y === null) return "";
           return '<div class="zMark" data-i="' + i + '" style="position:absolute;left:' + t.x + '%;top:' + t.y + '%;transform:translate(-50%,-50%);cursor:pointer;">' +
             '<div style="width:18px;height:18px;border-radius:50%;background:rgba(255,255,255,0.92);border:2px solid #4f46e5;box-shadow:0 1px 6px rgba(0,0,0,0.5);"></div>' +
             '<div class="zMarkName" style="display:none;position:absolute;top:21px;left:50%;transform:translateX(-50%);white-space:nowrap;background:rgba(20,20,30,0.92);color:#fff;font-size:11px;padding:3px 8px;border-radius:8px;">' + esc(t.name) + '</div>' +
             (tagMode ? '<div class="zMarkDel" data-i="' + i + '" style="position:absolute;top:-7px;left:-7px;width:17px;height:17px;border-radius:50%;background:#e11d48;color:#fff;font-size:9px;display:flex;align-items:center;justify-content:center;">✕</div>' : "") +
           '</div>';
         }).join("");
-        var lst = document.getElementById("#zTagList");
+        var lst = document.getElementById("zTagList");
         if (lst) {
           lst.innerHTML = tags.length
             ? tags.map(function (t, i) {
@@ -1643,7 +1644,7 @@ const SCHOOL_JS = String.raw`
           if (nm) nm.style.display = nm.style.display === "none" ? "block" : "none";
         }
       });
-      var tagListEl = document.getElementById("#zTagList");
+      var tagListEl = document.getElementById("zTagList");
       if (tagListEl) {
         tagListEl.addEventListener("click", function (e) {
           var b = e.target && e.target.getAttribute ? e.target.getAttribute("data-del") : null;
@@ -1660,16 +1661,16 @@ const SCHOOL_JS = String.raw`
         wrap.style.transform = "translate(" + tx + "px," + ty + "px) scale(" + scale + ")";
         img.style.cursor = tagMode ? "crosshair" : (scale > 1 ? (dragging ? "grabbing" : "grab") : "zoom-in");
       }
-      document.getElementById("#zoomClose").onclick = function (e) { e.stopPropagation(); ov.remove(); };
+      document.getElementById("zoomClose").onclick = function (e) { e.stopPropagation(); ov.remove(); };
       ov.onclick = function (e) { if (e.target === ov) ov.remove(); };
-      var editBtn = document.getElementById("#zoomEdit");
+      var editBtn = document.getElementById("zoomEdit");
       if (editBtn) {
         editBtn.onclick = function (e) {
           e.stopPropagation();
-          var pn = document.getElementById("#zoomEditPanel");
-          if (pn) pn.style.display = pn.style.display === "none" ? "block" : "none";
+          var pn = document.getElementById("zoomEditPanel");
+          if (pn) pn.style.display = pn.style.display === "block" ? "none" : "block";
         };
-        var tmBtn = document.getElementById("#zTagMode");
+        var tmBtn = document.getElementById("zTagMode");
         tmBtn.onclick = function (e) {
           e.stopPropagation();
           tagMode = !tagMode;
@@ -1678,10 +1679,10 @@ const SCHOOL_JS = String.raw`
           renderMarks();
           apply();
         };
-        document.getElementById("#zSave").onclick = async function (e) {
+        document.getElementById("zSave").onclick = async function (e) {
           e.stopPropagation();
           try {
-            var dsc = String((document.getElementById("#zDesc") || {}).value || "");
+            var dsc = String((document.getElementById("zDesc") || {}).value || "");
             await api("/api/ms/gallery/update", { id: Number(opts.photoId), description: dsc, tags: tags });
             showToast("✅ توضیحات و تگ‌ها ذخیره شد");
             for (var gi = 0; gi < galAll.length; gi++) {
@@ -1724,7 +1725,7 @@ const SCHOOL_JS = String.raw`
       function upFn(e) { pts.delete(e.pointerId); if (pts.size < 2) pinchStart = 0; if (pts.size === 0) dragging = false; }
       img.onpointerup = upFn;
       img.onpointercancel = upFn;
-      img.addEventListener("click", function (e) {
+      img.onclick = function (e) {
         if (!tagMode || movedFar) return;
         e.preventDefault();
         var rect = img.getBoundingClientRect();
@@ -1736,7 +1737,7 @@ const SCHOOL_JS = String.raw`
         if (!name) return;
         tags.push({ x: Math.round(xp * 10) / 10, y: Math.round(yp * 10) / 10, name: name.slice(0, 60) });
         renderMarks();
-      });
+      };
       apply();
     }
 
@@ -1757,7 +1758,9 @@ const SCHOOL_JS = String.raw`
 
     function galCanDelete(x) {
       if (["teacher", "admin", "super"].indexOf(session.role) >= 0) return true;
-      return x.role === session.role && String(x.by || "") === String(session.name || "");
+      var myNames = [String(session.name || ""), String(session.childName || "")];
+      if (String(session.name || "").indexOf("والدین ") === 0) myNames.push(String(session.name || "").slice(7));
+      return x.role === session.role && myNames.indexOf(String(x.by || "")) >= 0;
     }
 
     function galRenderGrid() {

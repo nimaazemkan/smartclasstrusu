@@ -405,6 +405,7 @@ async function ensureSchoolTablesInner(db: D1Database): Promise<void> {
   for (const galAlt of ["ALTER TABLE ms_gallery ADD COLUMN description TEXT DEFAULT ''", "ALTER TABLE ms_gallery ADD COLUMN tags TEXT DEFAULT '[]'"]) {
     try { await db.prepare(galAlt).run(); } catch { /* ستون از قبل موجود */ }
   }
+  await db.prepare("CREATE TABLE IF NOT EXISTS bot_state (key TEXT PRIMARY KEY, value TEXT, updated TEXT)").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS ms_questions (id INTEGER PRIMARY KEY AUTOINCREMENT, school_id INTEGER, class_id INTEGER DEFAULT 0, subject TEXT DEFAULT '', chapter TEXT DEFAULT '', qtype TEXT DEFAULT 'mcq', text TEXT DEFAULT '', options TEXT DEFAULT '[]', answer TEXT DEFAULT '', created_by TEXT DEFAULT '', created_at TEXT DEFAULT '')").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS ms_exams (id INTEGER PRIMARY KEY AUTOINCREMENT, school_id INTEGER, class_id INTEGER, title TEXT DEFAULT '', subject TEXT DEFAULT '', question_ids TEXT DEFAULT '[]', duration_min INTEGER DEFAULT 20, start_at TEXT DEFAULT '', end_at TEXT DEFAULT '', status TEXT DEFAULT 'draft', created_by TEXT DEFAULT '', created_at TEXT DEFAULT '', published_at TEXT DEFAULT '')").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS ms_exam_attempts (id INTEGER PRIMARY KEY AUTOINCREMENT, school_id INTEGER, exam_id INTEGER, student_id INTEGER, answers TEXT DEFAULT '{}', manual_scores TEXT DEFAULT '{}', score REAL DEFAULT 0, max_score REAL DEFAULT 0, auto_score REAL DEFAULT 0, started_at TEXT DEFAULT '', submitted_at TEXT DEFAULT '', status TEXT DEFAULT 'in_progress', late INTEGER DEFAULT 0)").run();
@@ -721,6 +722,111 @@ async function msGalSendPhoto(db: D1Database, deps: any, row: any, chatId: any, 
   }
 }
 
+export async function msTgDownload(token: string, fileId: string): Promise<Uint8Array | null> {
+  try {
+    const gr = await fetch(`https://api.telegram.org/bot${token}/getFile?file_id=${encodeURIComponent(fileId)}`);
+    const gj: any = await gr.json().catch(() => ({}));
+    const fp = String(gj?.result?.file_path || "");
+    if (!fp) return null;
+    const fr = await fetch(`https://api.telegram.org/file/bot${token}/${fp}`);
+    if (!fr.ok) return null;
+    return new Uint8Array(await fr.arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+
+function msGalB64(u8: Uint8Array): string {
+  let s = "";
+  const CH = 0x8000;
+  for (let i = 0; i < u8.length; i += CH) s += String.fromCharCode.apply(null, Array.from(u8.subarray(i, i + CH)) as any);
+  return btoa(s);
+}
+
+async function botStateGet(db: D1Database, key: string): Promise<any | null> {
+  try {
+    const r: any = await db.prepare("SELECT value FROM bot_state WHERE key = ?").bind(key).first();
+    if (!r) return null;
+    let v: any = null;
+    try { v = JSON.parse(String(r.value || "")); } catch { v = String(r.value || ""); }
+    if (v && typeof v === "object" && v.t && Date.now() - Number(v.t) > 45 * 60 * 1000) {
+      await db.prepare("DELETE FROM bot_state WHERE key = ?").bind(key).run();
+      return null;
+    }
+    return v && typeof v === "object" && "v" in v ? v.v : v;
+  } catch {
+    return null;
+  }
+}
+
+async function botStateSet(db: D1Database, key: string, val: any): Promise<void> {
+  const doInsert = async (): Promise<void> => {
+    await db.prepare("INSERT OR REPLACE INTO bot_state (key, value, updated) VALUES (?, ?, ?)").bind(key, JSON.stringify({ t: Date.now(), v: val }), new Date().toISOString()).run();
+  };
+  try {
+    await doInsert();
+  } catch {
+    try {
+      await db.prepare("CREATE TABLE IF NOT EXISTS bot_state (key TEXT PRIMARY KEY, value TEXT, updated TEXT)").run();
+      await doInsert();
+    } catch {
+      /* بی‌صدا */
+    }
+  }
+}
+
+async function botStateClear(db: D1Database, key: string): Promise<void> {
+  try {
+    await db.prepare("DELETE FROM bot_state WHERE key = ?").bind(key).run();
+  } catch {
+    /* بی‌صدا */
+  }
+}
+
+function msGalKb(offset: number, hasNewer: boolean, hasOlder: boolean): any[] {
+  const kb: any[] = [];
+  const nav: any[] = [];
+  if (hasNewer) nav.push({ text: "⬅️ جدیدترها", callback_data: "ms:galg:" + Math.max(0, offset - 4) });
+  if (hasOlder) nav.push({ text: "قدیمی‌ترها ➡️", callback_data: "ms:galg:" + (offset + 4) });
+  if (nav.length) kb.push(nav);
+  kb.push([{ text: "➕ افزودن عکس به گالری", callback_data: "ms:galadd" }]);
+  kb.push([{ text: "🌐 گالری کامل در سایت", url: "https://smartclass.nimaazemkan.workers.dev/school" }]);
+  return kb;
+}
+
+function msGalGroupText(offset: number): string {
+  return "📸 گالری خاطرات — گروه " + (Math.floor(offset / 4) + 1) + "\nهر عکس را لمس کنید تا بزرگ شود 💛";
+}
+
+async function msGalSendAlbum(db: D1Database, deps: any, schoolId: number, chatId: any, offset: number): Promise<number> {
+  try {
+    const rows: any[] = ((await db.prepare("SELECT * FROM ms_gallery WHERE school_id = ? ORDER BY id DESC LIMIT 4 OFFSET ?").bind(schoolId, offset).all()).results || []) as any[];
+    if (!rows.length) return 0;
+    const token = await msBotToken(db, deps, schoolId);
+    if (rows.length === 1) {
+      await msTgSendPhoto(token, chatId, String(rows[0].photo_b64 || ""), msGalCaption(rows[0]));
+      return 1;
+    }
+    const items: any[] = [];
+    const fd = new FormData();
+    fd.append("chat_id", String(chatId));
+    rows.forEach((r, i) => {
+      items.push({ type: "photo", media: "attach://p" + i, caption: msGalCaption(r).slice(0, 1024) });
+      const m = /^data:([^;]+);base64,(.*)$/s.exec(String(r.photo_b64 || ""));
+      const bin = m ? Uint8Array.from(atob(m[2]), (c) => c.charCodeAt(0)) : new Uint8Array(0);
+      fd.append("p" + i, new Blob([bin], { type: (m && m[1]) || "image/jpeg" }), "p" + i + ".jpg");
+    });
+    fd.append("media", JSON.stringify(items));
+    const r = await fetch(`https://api.telegram.org/bot${token}/sendMediaGroup`, { method: "POST", body: fd });
+    if (!r.ok) {
+      for (const row of rows) await msTgSendPhoto(token, chatId, String(row.photo_b64 || ""), msGalCaption(row));
+    }
+    return rows.length;
+  } catch {
+    return 0;
+  }
+}
+
 export async function msTgNotifyTeachers(db: D1Database, deps: any, schoolId: number, text: string, keyboard?: any): Promise<void> {
   try {
     const token = await msBotToken(db, deps, schoolId);
@@ -947,32 +1053,67 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
     }
 
     const cb = update?.callback_query;
-    // ===== 📸 گالری خاطرات در تلگرام (ناوبری ⬅️➡️ — فقط با درخواست کاربر) =====
-    if (cb && String(cb.data || "").startsWith("ms:gal:")) {
-      const gidG = Number(String(cb.data).split(":")[2] || 0);
-      const whoG2 = await msGalResolve(db, String(cb.from?.id || ""));
+    // ===== 📸 گالری خاطرات در تلگرام (نمایش گروهی ۴تایی، آپلود، تگ — فقط با درخواست کاربر) =====
+    if (cb && String(cb.data || "").startsWith("ms:gal")) {
+      const cdG = String(cb.data || "");
+      const cbFromG = String(cb.from?.id || "");
+      const cbChatG = cb.message?.chat?.id || cbFromG;
+      const whoG2 = await msGalResolve(db, cbFromG);
       const tokenG = whoG2 ? await msBotToken(db, deps, whoG2.schoolId) : String(deps.defaultBotToken || "");
       if (!whoG2) {
         await msTgAnswerCallback(tokenG, cb.id, "اول حساب‌تان را با /start وصل کنید");
         return true;
       }
-      const rowG: any = await db.prepare("SELECT * FROM ms_gallery WHERE id = ? AND school_id = ?").bind(gidG, whoG2.schoolId).first();
-      if (!rowG) {
-        await msTgAnswerCallback(tokenG, cb.id, "عکس یافت نشد");
+
+      if (cdG.startsWith("ms:galx")) {
+        await botStateClear(db, "gal_add_" + cbFromG);
+        await botStateClear(db, "gal_tag_" + cbFromG);
+        await msTgAnswerCallback(tokenG, cb.id, "تمام شد ✅");
+        await msTgSend(tokenG, cbChatG, "✅ تمام شد — عکس‌هایتان در گالری ثبت شد 💛");
         return true;
       }
-      await msTgAnswerCallback(tokenG, cb.id, "");
-      try {
-        const delG = cb.message?.message_id;
-        if (delG) {
-          await fetch(`https://api.telegram.org/bot${tokenG}/deleteMessage`, {
+
+      if (cdG.startsWith("ms:galadd")) {
+        await botStateClear(db, "gal_tag_" + cbFromG);
+        await botStateSet(db, "gal_add_" + cbFromG, "add");
+        await msTgAnswerCallback(tokenG, cb.id, "آماده‌ام 📷");
+        await msTgSend(tokenG, cbChatG, "📷 عکس‌های خاطرات را بفرستید (کپشن هر عکس = توضیحاتش).\n✨ برای بهترین کیفیت، عکس را به‌صورت «فایل» بفرستید.\nهر وقت تمام شد «انصراف» بنویسید.", [[{ text: "🏁 پایان", callback_data: "ms:galx" }]]);
+        return true;
+      }
+
+      if (cdG.startsWith("ms:galt:")) {
+        const pidG = Number(cdG.split(":")[2] || 0);
+        const rowChk: any = await db.prepare("SELECT id FROM ms_gallery WHERE id = ? AND school_id = ?").bind(pidG, whoG2.schoolId).first();
+        if (!rowChk) {
+          await msTgAnswerCallback(tokenG, cb.id, "عکس یافت نشد");
+          return true;
+        }
+        await botStateClear(db, "gal_add_" + cbFromG);
+        await botStateSet(db, "gal_tag_" + cbFromG, { pid: pidG });
+        await msTgAnswerCallback(tokenG, cb.id, "نام‌ها را بفرستید");
+        await msTgSend(tokenG, cbChatG, "🏷 نام افراد را با ویرگول بفرستید:\nمثال: نرگس، مهنا، امیرمهدی", [[{ text: "انصراف", callback_data: "ms:galx" }]]);
+        return true;
+      }
+
+      if (cdG.startsWith("ms:galg:")) {
+        const offG = Math.max(0, Number(cdG.split(":")[2] || 0));
+        const cntG: any = await db.prepare("SELECT COUNT(*) c FROM ms_gallery WHERE school_id = ?").bind(whoG2.schoolId).first();
+        const totalG = Number((cntG && cntG.c) || 0);
+        if (offG >= totalG) {
+          await msTgAnswerCallback(tokenG, cb.id, "به انتهای گالری رسیدید 🌱");
+          return true;
+        }
+        await msTgAnswerCallback(tokenG, cb.id, "");
+        await msGalSendAlbum(db, deps, whoG2.schoolId, cbChatG, offG);
+        try {
+          await fetch(`https://api.telegram.org/bot${tokenG}/editMessageText`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ chat_id: cb.message?.chat?.id || cb.from?.id, message_id: delG }),
+            body: JSON.stringify({ chat_id: cbChatG, message_id: cb.message?.message_id, text: msGalGroupText(offG), reply_markup: { inline_keyboard: msGalKb(offG, offG > 0, offG + 4 < totalG) } }),
           });
-        }
-      } catch {}
-      await msGalSendPhoto(db, deps, rowG, cb.message?.chat?.id || cb.from?.id, whoG2.schoolId);
+        } catch {}
+        return true;
+      }
       return true;
     }
 
@@ -1141,6 +1282,141 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
     // شناسه فرستنده پیام (برای گروه‌ها با chat.id فرق دارد — تکالیف گروهی قبلاً گم می‌شد!)
     const fromId = String(msg.from?.id || msg.chat?.id || "");
 
+    // ===== 📸 گالری خاطرات در تلگرام: آپلود/تگ/نمایش گروهی (پیش از تفکیک تکالیف — هرگز تکلیف نمی‌شود) =====
+    if (msg && !update.callback_query) {
+      const galPhotoArr: any[] = Array.isArray(msg.photo) ? msg.photo : [];
+      const galImgDoc: any = msg.document && String(msg.document.mime_type || "").startsWith("image/") ? msg.document : null;
+      const galTextRaw = String((msg as any).text || "").trim();
+      const galChat = String(chatId || msg.chat?.id || fromId);
+
+      // --- حالت «افزودن عکس»: عکس/فایل تصویری → ثبت در گالری ---
+      {
+        const stAdd = await botStateGet(db, "gal_add_" + fromId);
+        if (stAdd && (galPhotoArr.length || galImgDoc)) {
+          const whoU = await msGalResolve(db, fromId);
+          if (!whoU) {
+            await msTgSend(String(deps.defaultBotToken || ""), galChat, "اول حساب‌تان را با /start به مدرسه وصل کنید 🌱");
+            return true;
+          }
+          const tokenU = await msBotToken(db, deps, whoU.schoolId);
+          try {
+            let fullB64 = "", thumbB64 = "";
+            if (galImgDoc) {
+              const raw = await msTgDownload(tokenU, String(galImgDoc.file_id || ""));
+              if (!raw || raw.length > 2200000) {
+                await msTgSend(tokenU, galChat, "⚠️ حجم فایل زیاد است (حداکثر ۲ مگابایت) — عکس را معمولی بفرستید");
+                return true;
+              }
+              fullB64 = "data:image/jpeg;base64," + msGalB64(raw);
+              const thIdU = galImgDoc.thumb && String(galImgDoc.thumb.file_id || "");
+              const thU = thIdU ? await msTgDownload(tokenU, thIdU) : null;
+              thumbB64 = thU ? "data:image/jpeg;base64," + msGalB64(thU) : fullB64;
+            } else {
+              let bigU = galPhotoArr[0], smU = galPhotoArr[0];
+              for (const ppU of galPhotoArr) {
+                if (Number(ppU.file_size || 0) >= Number(bigU.file_size || 0)) bigU = ppU;
+                if (Number(ppU.file_size || 0) <= Number(smU.file_size || 0)) smU = ppU;
+              }
+              const raw = await msTgDownload(tokenU, String(bigU.file_id || ""));
+              if (!raw) {
+                await msTgSend(tokenU, galChat, "⚠️ دریافت عکس ناموفق بود؛ دوباره بفرستید");
+                return true;
+              }
+              fullB64 = "data:image/jpeg;base64," + msGalB64(raw);
+              const thU = smU !== bigU ? await msTgDownload(tokenU, String(smU.file_id || "")) : null;
+              thumbB64 = thU ? "data:image/jpeg;base64," + msGalB64(thU) : fullB64;
+            }
+            const capU = String((msg as any).caption || "").trim();
+            const titleU = capU.split("\n")[0].slice(0, 60);
+            const descU = capU.slice(0, 500);
+            await db
+              .prepare("INSERT INTO ms_gallery (school_id, class_id, title, description, photo_b64, thumb_b64, uploaded_by, uploaded_role, tags, created_at) VALUES (?, 0, ?, ?, ?, ?, ?, ?, '[]', ?)")
+              .bind(whoU.schoolId, titleU, descU, fullB64, thumbB64, whoU.name, whoU.role, nowIso())
+              .run();
+            const lastU: any = await db.prepare("SELECT MAX(id) AS id FROM ms_gallery WHERE school_id = ?").bind(whoU.schoolId).first();
+            const newIdU = Number((lastU && lastU.id) || 0);
+            await msTgSend(tokenU, galChat, "✅ عکس در گالری خاطرات ثبت شد 💛" + (titleU ? "\n📸 " + titleU : ""), [
+              [{ text: "🏷 تگ افراد", callback_data: "ms:galt:" + newIdU }],
+              [{ text: "➕ عکس بعدی", callback_data: "ms:galadd" }, { text: "🏁 پایان", callback_data: "ms:galx" }],
+            ]);
+          } catch (e) {
+            await msTgSend(tokenU, galChat, "⚠️ ثبت عکس ناموفق بود؛ دوباره تلاش کنید");
+          }
+          return true;
+        }
+        if (stAdd && galTextRaw && !galTextRaw.startsWith("/")) {
+          const whoU2 = await msGalResolve(db, fromId);
+          const tokenU2 = await msBotToken(db, deps, whoU2 ? whoU2.schoolId : 0);
+          if (/انصراف|لغو|پایان/.test(galTextRaw)) {
+            await botStateClear(db, "gal_add_" + fromId);
+            await msTgSend(tokenU2, galChat, "✅ تمام شد — عکس‌ها در گالری ثبت شدند 💛");
+          } else {
+            await msTgSend(tokenU2, galChat, "📷 حالا عکس را بفرستید (کپشن = توضیحات) — برای پایان «انصراف» را بنویسید.");
+          }
+          return true;
+        }
+      }
+
+      // --- حالت «تگ افراد»: متن = نام‌ها با ویرگول ---
+      {
+        const stTag = await botStateGet(db, "gal_tag_" + fromId);
+        if (stTag && galTextRaw && !galTextRaw.startsWith("/")) {
+          const whoT = await msGalResolve(db, fromId);
+          const tokenT = await msBotToken(db, deps, whoT ? whoT.schoolId : 0);
+          if (!whoT) {
+            await botStateClear(db, "gal_tag_" + fromId);
+            await msTgSend(String(deps.defaultBotToken || ""), galChat, "اول حساب‌تان را با /start وصل کنید 🌱");
+            return true;
+          }
+          if (/انصراف|لغو/.test(galTextRaw)) {
+            await botStateClear(db, "gal_tag_" + fromId);
+            await msTgSend(tokenT, galChat, "✅ تگ‌گذاری لغو شد");
+            return true;
+          }
+          const namesT = galTextRaw.split(/[،,؛;\n]+/).map((x: string) => x.trim()).filter((x: string) => x.length > 0 && x.length <= 60).slice(0, 20);
+          const pidT = Number((stTag && (stTag as any).pid) || 0);
+          const rowT: any = await db.prepare("SELECT id, tags FROM ms_gallery WHERE id = ? AND school_id = ?").bind(pidT, whoT.schoolId).first();
+          if (!rowT) {
+            await botStateClear(db, "gal_tag_" + fromId);
+            await msTgSend(tokenT, galChat, "عکس یافت نشد");
+            return true;
+          }
+          if (!namesT.length) {
+            await msTgSend(tokenT, galChat, "لطفاً نام‌ها را با ویرگول بنویسید (مثال: نرگس، مهنا)");
+            return true;
+          }
+          let tgT: any[] = [];
+          try { tgT = JSON.parse(String(rowT.tags || "[]")) || []; } catch {}
+          for (const nmT of namesT) {
+            if (!tgT.some((x: any) => String(x.name) === nmT)) tgT.push({ name: nmT });
+          }
+          await db.prepare("UPDATE ms_gallery SET tags = ? WHERE id = ?").bind(JSON.stringify(tgT.slice(0, 20)), pidT).run();
+          await botStateClear(db, "gal_tag_" + fromId);
+          await msTgSend(tokenT, galChat, "✅ تگ‌ها ثبت شد 🏷 " + namesT.join("، ") + "\n(در سایت هم روی عکس دیده می‌شوند)");
+          return true;
+        }
+      }
+
+      // --- ورودی «📸 گالری»: نمایش گروهی ۴تایی ---
+      if (galTextRaw && String(galTextRaw).replace(/[^\u0600-\u06FF0-9A-Za-z]+/g, "") === "گالری") {
+        const whoG = await msGalResolve(db, fromId);
+        if (!whoG) {
+          await msTgSend(String(deps.defaultBotToken || ""), galChat, "برای دیدن گالری، اول حساب‌تان را با /start به مدرسه وصل کنید 🌱");
+          return true;
+        }
+        const tokenG = await msBotToken(db, deps, whoG.schoolId);
+        const cnt: any = await db.prepare("SELECT COUNT(*) c FROM ms_gallery WHERE school_id = ?").bind(whoG.schoolId).first();
+        const total = Number((cnt && cnt.c) || 0);
+        if (!total) {
+          await msTgSend(tokenG, galChat, "هنوز عکسی در گالری خاطرات نیست 🌱 اولین عکس را همین حالا اضافه کنید:", [[{ text: "➕ افزودن عکس به گالری", callback_data: "ms:galadd" }]]);
+          return true;
+        }
+        await msGalSendAlbum(db, deps, whoG.schoolId, galChat, 0);
+        await msTgSend(tokenG, galChat, msGalGroupText(0), msGalKb(0, false, total > 4));
+        return true;
+      }
+    }
+
     // ===== پاسخ معلم به پیام دانش‌آموز/والدین (دوطرفه) =====
     if (msg.reply_to_message?.message_id && text && !text.startsWith("/")) {
       const map: any = await db
@@ -1161,22 +1437,6 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
         }
       }
       return false;
-    }
-
-    // ===== 📸 گالری خاطرات در تلگرام (فقط با درخواست کاربر — بدون هرزنامه) =====
-    if (text && String(text).replace(/[^\u0600-\u06FF0-9A-Za-z]+/g, "") === "گالری") {
-      const whoG = await msGalResolve(db, fromId);
-      if (!whoG) {
-        await msTgSend(String(deps.defaultBotToken || ""), chatId, "برای دیدن گالری، اول حساب‌تان را با /start به مدرسه وصل کنید 🌱");
-        return true;
-      }
-      const rowNew: any = await db.prepare("SELECT * FROM ms_gallery WHERE school_id = ? ORDER BY id DESC LIMIT 1").bind(whoG.schoolId).first();
-      if (!rowNew) {
-        await msTgSend(await msBotToken(db, deps, whoG.schoolId), chatId, "هنوز عکسی در گالری خاطرات نیست 🌱 اولین عکس را از سایت مدرسه اضافه کنید.");
-        return true;
-      }
-      await msGalSendPhoto(db, deps, rowNew, chatId, whoG.schoolId);
-      return true;
     }
 
     // ===== اتصال حساب با /start =====

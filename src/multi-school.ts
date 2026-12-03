@@ -433,6 +433,20 @@ async function ensureSchoolTablesInner(db: D1Database): Promise<void> {
   for (const galAlt2 of ["ALTER TABLE ms_gallery ADD COLUMN starred INTEGER DEFAULT 0", "ALTER TABLE ms_gallery ADD COLUMN challenge TEXT DEFAULT ''"]) {
     try { await db.prepare(galAlt2).run(); } catch { /* ستون از قبل موجود */ }
   }
+  await db
+    .prepare(`CREATE TABLE IF NOT EXISTS ms_game_scores (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL,
+      class_id INTEGER NOT NULL DEFAULT 0,
+      student_id INTEGER NOT NULL DEFAULT 0,
+      player_name TEXT DEFAULT '',
+      player_role TEXT DEFAULT '',
+      game TEXT DEFAULT '',
+      score INTEGER DEFAULT 0,
+      detail TEXT DEFAULT '',
+      created_at TEXT
+    )`)
+    .run();
   await db.prepare("CREATE TABLE IF NOT EXISTS ms_questions (id INTEGER PRIMARY KEY AUTOINCREMENT, school_id INTEGER, class_id INTEGER DEFAULT 0, subject TEXT DEFAULT '', chapter TEXT DEFAULT '', qtype TEXT DEFAULT 'mcq', text TEXT DEFAULT '', options TEXT DEFAULT '[]', answer TEXT DEFAULT '', created_by TEXT DEFAULT '', created_at TEXT DEFAULT '')").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS ms_exams (id INTEGER PRIMARY KEY AUTOINCREMENT, school_id INTEGER, class_id INTEGER, title TEXT DEFAULT '', subject TEXT DEFAULT '', question_ids TEXT DEFAULT '[]', duration_min INTEGER DEFAULT 20, start_at TEXT DEFAULT '', end_at TEXT DEFAULT '', status TEXT DEFAULT 'draft', created_by TEXT DEFAULT '', created_at TEXT DEFAULT '', published_at TEXT DEFAULT '')").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS ms_exam_attempts (id INTEGER PRIMARY KEY AUTOINCREMENT, school_id INTEGER, exam_id INTEGER, student_id INTEGER, answers TEXT DEFAULT '{}', manual_scores TEXT DEFAULT '{}', score REAL DEFAULT 0, max_score REAL DEFAULT 0, auto_score REAL DEFAULT 0, started_at TEXT DEFAULT '', submitted_at TEXT DEFAULT '', status TEXT DEFAULT 'in_progress', late INTEGER DEFAULT 0)").run();
@@ -5378,6 +5392,53 @@ export async function handleMultiSchoolRequest(
     for (const ch of chRows) mget(jkey(String(ch.created_at || ""))).challenges.push({ theme: String(ch.theme || ""), date: String(ch.week_start || String(ch.created_at || "").split("T")[0]) });
     const keys = Object.keys(months).sort().reverse();
     return jsonOut({ months: keys.map((k) => months[k]) });
+  }
+
+  // ==== 🎮 بازی‌های سرگرمی — امتیاز بازی (رایگان؛ امتیاز کلاسی فقط با تایید معلم) ====
+  const GAME_NAMES = ["word", "wheel", "puzzle", "truefalse", "teamquiz"];
+  const gameWho = { id: Number(tok.studentId || 0), name: String(tok.name || ""), role: isStudent ? "student" : isParent ? "parent" : isTeacher ? "teacher" : isAdmin ? "admin" : "super" };
+
+  if (path === "/api/ms/game/score" && request.method === "POST") {
+    const body = (await request.json().catch(() => ({}))) as any;
+    const game = String(body.game || "");
+    if (GAME_NAMES.indexOf(game) < 0) return jsonOut({ error: "بازی نامعتبر است." }, 400);
+    const score = Math.max(0, Math.min(1000, Number(body.score || 0)));
+    await db
+      .prepare("INSERT INTO ms_game_scores (school_id, class_id, student_id, player_name, player_role, game, score, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(schoolId, Number(tok.classId || 0), gameWho.id, gameWho.name, gameWho.role, game, score, String(body.detail || "").slice(0, 120), nowIso())
+      .run();
+    return jsonOut({ ok: true, score });
+  }
+
+  if (path === "/api/ms/game/leaderboard" && request.method === "GET") {
+    const out: any = { games: {}, top: [] };
+    for (const g of GAME_NAMES) {
+      const rows = ((await db.prepare("SELECT player_name, player_role, SUM(score) AS total, COUNT(*) AS plays FROM ms_game_scores WHERE school_id = ? AND game = ? GROUP BY player_name, player_role ORDER BY total DESC LIMIT 8").bind(schoolId, g).all()).results || []) as any[];
+      out.games[g] = rows.map((r: any) => ({ name: String(r.player_name || ""), role: String(r.player_role || ""), total: Number(r.total || 0), plays: Number(r.plays || 0) }));
+    }
+    const top = ((await db.prepare("SELECT player_name, player_role, SUM(score) AS total, COUNT(*) AS plays FROM ms_game_scores WHERE school_id = ? GROUP BY player_name, player_role ORDER BY total DESC LIMIT 10").bind(schoolId).all()).results || []) as any[];
+    out.top = top.map((r: any) => ({ name: String(r.player_name || ""), role: String(r.player_role || ""), total: Number(r.total || 0), plays: Number(r.plays || 0) }));
+    return jsonOut(out);
+  }
+
+  if (path === "/api/ms/game/wheel" && request.method === "POST") {
+    const prizes = [
+      { label: "⭐ امتیاز +۵", score: 5 }, { label: "🌟 امتیاز +۱۰", score: 10 },
+      { label: "💫 امتیاز +۱۵", score: 15 }, { label: "🎁 امتیاز +۲۰", score: 20 },
+      { label: "🍀 امتیاز +۲۵", score: 25 }, { label: "🎀 امتیاز +۳۰", score: 30 },
+      { label: "🏆 جایزه بزرگ +۵۰", score: 50 }, { label: "🌈 شانس +۸", score: 8 },
+    ];
+    const q = gameWho.id > 0
+      ? await db.prepare("SELECT COUNT(*) AS n FROM ms_game_scores WHERE school_id = ? AND game = 'wheel' AND student_id = ? AND created_at >= ?").bind(schoolId, gameWho.id, todayStr()).first()
+      : await db.prepare("SELECT COUNT(*) AS n FROM ms_game_scores WHERE school_id = ? AND game = 'wheel' AND player_name = ? AND created_at >= ?").bind(schoolId, gameWho.name, todayStr()).first();
+    if (Number((q as any)?.n || 0) > 0) return jsonOut({ error: "گردونه‌ی امروز را قبلاً چرخانده‌ای! فردا دوباره بیا 🎡" }, 429);
+    const idx = Math.floor(Math.random() * prizes.length);
+    const prize = prizes[idx];
+    await db
+      .prepare("INSERT INTO ms_game_scores (school_id, class_id, student_id, player_name, player_role, game, score, detail, created_at) VALUES (?, ?, ?, ?, ?, 'wheel', ?, ?, ?)")
+      .bind(schoolId, Number(tok.classId || 0), gameWho.id, gameWho.name, gameWho.role, prize.score, prize.label, nowIso())
+      .run();
+    return jsonOut({ ok: true, index: idx, prize: prize.label, score: prize.score });
   }
 
   // ---- 🤖 ابزارهای هوشمند یادگیری (کارگاه) ----

@@ -345,6 +345,7 @@ const SCHOOL_JS = String.raw`
         { id: "lab", icon: "🧠", label: "کارگاه" },
         { id: "live", icon: "🎥", label: "کلاس آنلاین" },
         { id: "quiz", icon: "🎮", label: "رقابت" },
+        { id: "games", icon: "🎲", label: "بازی‌ها" },
         { id: "history", icon: "📜", label: "سوابق" },
         { id: "capsule", icon: "🕰", label: "کپسول" },
         { id: "gallery", icon: "📸", label: "گالری" },
@@ -355,6 +356,7 @@ const SCHOOL_JS = String.raw`
         { id: "att", icon: "📅", label: "حضور و تکالیف" },
         { id: "certs", icon: "🏅", label: "افتخارات" },
         { id: "chat", icon: "💬", label: "ارتباط با معلم" },
+        { id: "games", icon: "🎲", label: "بازی‌ها" },
         { id: "gallery", icon: "📸", label: "گالری" },
         { id: "pass", icon: "👤", label: "پروفایل" }
       ],
@@ -366,6 +368,7 @@ const SCHOOL_JS = String.raw`
         { id: "ai", icon: "🤖", label: "ابزار هوش" },
         { id: "class", icon: "🏆", label: "کلاس و کدها" },
         { id: "pchat", icon: "💬", label: "پیام اولیا" },
+        { id: "games", icon: "🎲", label: "بازی‌ها" },
         { id: "capsule", icon: "🕰", label: "کپسول" },
         { id: "gallery", icon: "📸", label: "گالری" },
         { id: "pass", icon: "👤", label: "پروفایل" }
@@ -379,6 +382,7 @@ const SCHOOL_JS = String.raw`
         { id: "class", icon: "🏆", label: "کلاس و کدها" },
         { id: "pchat", icon: "💬", label: "پیام اولیا" },
         { id: "admin", icon: "🏫", label: "مدیریت" },
+        { id: "games", icon: "🎲", label: "بازی‌ها" },
         { id: "capsule", icon: "🕰", label: "کپسول" },
         { id: "gallery", icon: "📸", label: "گالری" },
         { id: "pass", icon: "👤", label: "پروفایل" }
@@ -704,6 +708,9 @@ const SCHOOL_JS = String.raw`
         } else if (activeTab === "capsule") {
           await renderCapsule(main);
           return;
+        } else if (activeTab === "games") {
+          await renderGames(main);
+          return;
         } else if (activeTab === "att" && session.role === "parent") {
           await renderParentAtt(main);
           return;
@@ -814,6 +821,9 @@ const SCHOOL_JS = String.raw`
           return;
         } else if (activeTab === "capsule") {
           await renderCapsule(main);
+          return;
+        } else if (activeTab === "games") {
+          await renderGames(main);
           return;
         } else if (activeTab === "pchat" || activeTab === "msgm") {
           await renderMsgM(main);
@@ -1748,6 +1758,312 @@ const SCHOOL_JS = String.raw`
         renderMarks();
       };
       apply();
+    }
+
+    // ==================== 🎲 بازی‌های سرگرمی آموزشی + 🖥 نمایشگر کلاس ====================
+    function gd(n) { return String(n).replace(/\d/g, function (d) { return "۰۱۲۳۴۵۶۷۸۹"[+d]; }); }
+    var GWORDS = [
+      { w: "باران", h: "از آسمان می‌بارد", e: "🌧" }, { w: "پرواز", h: "کار پرندگان", e: "🕊" },
+      { w: "آسمان", h: "بالای سر ماست", e: "☁️" }, { w: "کبوتر", h: "پرنده‌ی شهر", e: "🐦" },
+      { w: "گلدان", h: "خانه‌ی گل", e: "🌷" }, { w: "شاداب", h: "پر از شور زندگی", e: "😊" },
+      { w: "نوروز", h: "جشن اول سال", e: "🎉" }, { w: "شکوفه", h: "گل درخت بهار", e: "🌸" },
+      { w: "گنجشک", h: "پرنده‌ی کوچولو", e: "🐦" }, { w: "قناری", h: "پرنده‌ی زرد آوازخوان", e: "🐤" },
+      { w: "سنجاب", h: "حیوان بامزه‌ی جنگل", e: "🐿" }, { w: "زرافه", h: "گردن دراز آفریقا", e: "🦒" },
+      { w: "خرگوش", h: "گوش‌دراز سبزی‌خوار", e: "🐰" }, { w: "روباه", h: "حیوان موذی قصه‌ها", e: "🦊" },
+      { w: "دفتر", h: "همراه هر دانش‌آموز", e: "📓" }, { w: "ماشین", h: "وسیله‌ی نقلیه", e: "🚗" }
+    ];
+    var GTF = [
+      { q: "آب در ۱۰۰ درجه می‌جوشد.", a: 1 }, { q: "خورشید یک ستاره است.", a: 1 },
+      { q: "ماه خودش نور تولید می‌کند.", a: 0 }, { q: "عدد پی تقریباً ۳/۱۴ است.", a: 1 },
+      { q: "پایتخت ایران اصفهان است.", a: 0 }, { q: "قلب انسان ۴ حفره دارد.", a: 1 },
+      { q: "پرندگان پستاندارند.", a: 0 }, { q: "یک سال کبیسه ۳۶۶ روز است.", a: 1 },
+      { q: "فیل بزرگ‌ترین حیوان خشکی است.", a: 1 }, { q: "رنگین‌کمان ۷ رنگ دارد.", a: 1 },
+      { q: "اسکلت انسان ۲۰۶ استخوان دارد.", a: 1 }, { q: "زمین مرکز منظومه‌ی شمسی است.", a: 0 },
+      { q: "نور سریع‌تر از صداست.", a: 1 }, { q: "آب از هیدروژن و اکسیژن ساخته شده.", a: 1 },
+      { q: "زنبور عسل نوعی پروانه است.", a: 0 }
+    ];
+    var GQUOTES = [
+      "هر روز یک قدم کوچک، آخر سال یک راه بزرگ است 💛",
+      "یاد گرفتن یعنی هر روز کمی بهتر از دیروز 🌱",
+      "دستی که کمک می‌کند، از دستی که التماس می‌کند قوی‌تر است ✨",
+      "کتاب، دوستی است که هیچ‌وقت خسته‌ات نمی‌کند 📚",
+      "تلاش کن؛ ستاره‌ها منتظر تو هستند ⭐"
+    ];
+    async function gameScore(game, score, detail) {
+      try { await api("/api/ms/game/score", { game: game, score: score, detail: detail || "" }); } catch (e) { /* خطا بازی را خراب نکند */ }
+    }
+    async function renderGames(main) {
+      var canManage = ["teacher", "admin", "super"].indexOf(session.role) >= 0;
+      main.innerHTML =
+        '<div class="section-title">🎲 بازی‌های سرگرمی آموزشی</div>' +
+        '<div class="muted" style="font-size:11px;margin:-2px 0 8px;">بازی کن، امتیاز بازی بگیر و در تابلوی افتخار بدرخش! 🌟 <span style="color:#b45309;">(امتیاز بازی‌ها جنبه‌ی سرگرمی دارد و امتیاز کلاسی فقط با تایید معلم ثبت می‌شود)</span></div>' +
+        (canManage ? '<button class="btn" style="margin-bottom:8px;" onclick="openClassDisplay()">🖥 نمایشگر کلاس (بزرگ)</button>' : '') +
+        '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">' +
+          '<div class="card" style="cursor:pointer;text-align:center;" onclick="gameWordStart()"><div style="font-size:30px;">🎯</div><b>حدس کلمه</b><div class="muted" style="font-size:10px;">کلمه‌ی پنج‌حرفی امروز</div></div>' +
+          '<div class="card" style="cursor:pointer;text-align:center;" onclick="gameWheelStart()"><div style="font-size:30px;">🎡</div><b>گردونه‌ی شانس</b><div class="muted" style="font-size:10px;">روزی یک بار</div></div>' +
+          '<div class="card" style="cursor:pointer;text-align:center;" onclick="gamePuzzleStart()"><div style="font-size:30px;">🧩</div><b>جورچین لغت</b><div class="muted" style="font-size:10px;">حروف را مرتب کن</div></div>' +
+          '<div class="card" style="cursor:pointer;text-align:center;" onclick="gameTFStart()"><div style="font-size:30px;">❓</div><b>درست/نادرست</b><div class="muted" style="font-size:10px;">سرعت عملت را محک بزن</div></div>' +
+        '</div>' +
+        '<div id="gameArea"></div>' +
+        '<div class="section-title" style="margin-top:14px;">🏆 تابلوی افتخار</div>' +
+        '<div id="gameLb"><div class="card" style="text-align:center;">⏳ ...</div></div>';
+      renderGameLb();
+    }
+    async function renderGameLb() {
+      try {
+        var d = await api("/api/ms/game/leaderboard");
+        var el = document.getElementById("gameLb");
+        if (!el) return;
+        var GL = { word: "🎯 حدس کلمه", wheel: "🎡 گردونه", puzzle: "🧩 جورچین", truefalse: "❓ درست/نادرست", teamquiz: "🏆 کوییز تیمی" };
+        var html = "";
+        var top = d.top || [];
+        if (top.length) {
+          html += '<div class="card"><b>🌟 برترین‌های کل</b>' + top.slice(0, 5).map(function (r, i) {
+            return '<div style="display:flex;justify-content:space-between;font-size:11.5px;margin-top:5px;"><span>' + ["🥇", "🥈", "🥉", "۴)", "۵)"][i] + " " + esc(r.name) + '</span><b>' + gd(r.total) + ' امتیاز</b></div>';
+          }).join("") + '</div>';
+        }
+        for (var g in (d.games || {})) {
+          var rows = d.games[g] || [];
+          if (!rows.length) continue;
+          html += '<div class="card"><b>' + (GL[g] || g) + '</b>' + rows.slice(0, 3).map(function (r) {
+            return '<div style="display:flex;justify-content:space-between;font-size:11px;margin-top:4px;"><span>' + esc(r.name) + '</span><b>' + gd(r.total) + '</b></div>';
+          }).join("") + '</div>';
+        }
+        el.innerHTML = html || '<div class="card" style="text-align:center;">هنوز کسی بازی نکرده — اولین نفر باش! 🚀</div>';
+      } catch (e) {
+        var el2 = document.getElementById("gameLb");
+        if (el2) el2.innerHTML = '<div class="card">❌ ' + esc(e.message) + '</div>';
+      }
+    }
+    // ---- 🎯 حدس کلمه فارسی ----
+    var gwSt = { word: null, guesses: [], cur: "", done: false, keyStates: {} };
+    function gameWordStart() {
+      var dayIdx = Math.floor(Date.now() / 86400000) % GWORDS.length;
+      gwSt = { word: GWORDS[dayIdx], guesses: [], cur: "", done: false, keyStates: {} };
+      gameWordRender();
+    }
+    function gwFeedback(guess, answer) {
+      var res = [0, 0, 0, 0, 0], used = [0, 0, 0, 0, 0], i, j;
+      for (i = 0; i < 5; i++) if (guess[i] === answer[i]) { res[i] = 2; used[i] = 1; }
+      for (i = 0; i < 5; i++) {
+        if (res[i] === 2) continue;
+        for (j = 0; j < 5; j++) if (!used[j] && guess[i] === answer[j]) { res[i] = 1; used[j] = 1; break; }
+      }
+      return res;
+    }
+    function gameWordRender() {
+      var el = document.getElementById("gameArea");
+      if (!el) return;
+      var answer = gwSt.word.w;
+      var rows = "";
+      for (var r = 0; r < 6; r++) {
+        var g = gwSt.guesses[r] || (r === gwSt.guesses.length ? gwSt.cur : "");
+        var fb = gwSt.guesses[r] ? gwFeedback(gwSt.guesses[r], answer) : null;
+        rows += '<div style="display:flex;gap:4px;justify-content:center;margin:4px 0;">' + [0, 1, 2, 3, 4].map(function (i) {
+          var ch = g[i] || "";
+          var bg = "#fff", bd = "#cbd5e1";
+          if (fb) { bg = fb[i] === 2 ? "#34d399" : fb[i] === 1 ? "#fbbf24" : "#e5e7eb"; bd = "transparent"; }
+          return '<div style="width:42px;height:42px;border-radius:9px;border:1.5px solid ' + bd + ';background:' + bg + ';display:flex;align-items:center;justify-content:center;font-size:19px;font-weight:800;color:#111827;">' + esc(ch) + '</div>';
+        }).join("") + '</div>';
+      }
+      var kbRows = ["ضصثقفغعهخحجچ", "شسیبلاتنمکگ", "ظطزردذپوژ"];
+      var kb = kbRows.map(function (row) {
+        return '<div style="display:flex;gap:3px;justify-content:center;margin:3px 0;flex-wrap:wrap;">' + row.split("").map(function (l) {
+          var st = gwSt.keyStates[l] || 0;
+          var bg = st === 2 ? "#34d399" : st === 1 ? "#fbbf24" : st === -1 ? "#e5e7eb" : "#fff";
+          return '<button style="min-width:26px;padding:6px 4px;border-radius:7px;border:1px solid #cbd5e1;background:' + bg + ';cursor:pointer;font-size:13px;font-weight:700;" onclick="gwKey(\'' + l + '\')">' + l + '</button>';
+        }).join("") + '</div>';
+      }).join("");
+      el.innerHTML = '<div class="card"><div style="text-align:center;"><b>🎯 حدس کلمه‌ی امروز</b><div class="muted" style="font-size:11px;margin-top:3px;">راهنمایی: ' + gwSt.word.e + " " + esc(gwSt.word.h) + '</div></div>' +
+        rows +
+        (gwSt.done
+          ? '<div style="text-align:center;margin:8px 0;"><b style="font-size:15px;">' + (gwSt.won ? "🎉 آفرین! درست حدس زدی" : "کلمه «" + esc(answer) + "» بود 💪") + '</b><div class="muted" style="font-size:11px;">امتیاز امروز: ' + gd(gwSt.won ? 60 + (6 - gwSt.guesses.length + 1) * 10 : 10) + '</div><button class="btn btn-sm" style="margin-top:7px;" onclick="gameWordStart()">🔄 بازی دوباره (تمرینی)</button></div>'
+          : kb + '<div style="display:flex;gap:6px;justify-content:center;margin-top:8px;"><button class="btn btn-sm" onclick="gwBack()">⌫</button><button class="btn btn-sm btn-emerald" onclick="gwSubmit()">ثبت حدس ✓</button></div>') +
+        '</div>';
+    }
+    function gwKey(l) { if (gwSt.done || gwSt.cur.length >= 5) return; gwSt.cur += l; gameWordRender(); }
+    function gwBack() { if (gwSt.done) return; gwSt.cur = gwSt.cur.slice(0, -1); gameWordRender(); }
+    async function gwSubmit() {
+      if (gwSt.done) return;
+      if (gwSt.cur.length < 5) { showToast("یک کلمه‌ی ۵ حرفی بنویس"); return; }
+      var guess = gwSt.cur;
+      gwSt.guesses.push(guess);
+      gwSt.cur = "";
+      var fb = gwFeedback(guess, gwSt.word.w);
+      for (var i = 0; i < 5; i++) {
+        var prev = gwSt.keyStates[guess[i]] || -1;
+        gwSt.keyStates[guess[i]] = Math.max(prev, fb[i] === 2 ? 2 : fb[i] === 1 ? 1 : -1);
+      }
+      var won = guess === gwSt.word.w;
+      if (won || gwSt.guesses.length >= 6) {
+        gwSt.done = true;
+        gwSt.won = won;
+        var sc = won ? 60 + (6 - gwSt.guesses.length + 1) * 10 : 10;
+        await gameScore("word", sc, (won ? "برد" : "باخت") + " در " + gwSt.guesses.length + " تلاش");
+      }
+      gameWordRender();
+    }
+    // ---- 🎡 گردونه‌ی شانس ----
+    var WHEEL_P = ["⭐", "🌟", "💫", "🎁", "🍀", "🎀", "🏆", "🌈"];
+    var wheelRot = 0;
+    function gameWheelStart() {
+      var el = document.getElementById("gameArea");
+      if (!el) return;
+      var segs = WHEEL_P.map(function (l, i) {
+        return '<div style="position:absolute;left:50%;top:50%;width:0;height:0;transform:rotate(' + (i * 45 + 22.5) + 'deg) translate(0,-84px);"><span style="font-size:19px;position:absolute;left:-10px;top:-12px;">' + l + '</span></div>';
+      }).join("");
+      el.innerHTML = '<div class="card" style="text-align:center;"><b>🎡 گردونه‌ی شانس</b>' +
+        '<div class="muted" style="font-size:11px;margin:3px 0 10px;">هر روز یک بار می‌چرخانی — امروز شانست چیست؟</div>' +
+        '<div style="position:relative;width:210px;height:210px;margin:0 auto;">' +
+          '<div id="wheelDisk" style="width:210px;height:210px;border-radius:50%;background:conic-gradient(#f59e0b 0 45deg,#34d399 45deg 90deg,#60a5fa 90deg 135deg,#f472b6 135deg 180deg,#a78bfa 180deg 225deg,#fbbf24 225deg 270deg,#22d3ee 270deg 315deg,#fb7185 315deg 360deg);border:5px solid #fff;box-shadow:0 8px 24px rgba(0,0,0,0.18);transition:transform 4s cubic-bezier(0.15,0.9,0.2,1);">' + segs + '</div>' +
+          '<div style="position:absolute;top:-8px;left:50%;margin-left:-11px;width:0;height:0;border-left:11px solid transparent;border-right:11px solid transparent;border-top:20px solid #7c2d12;"></div>' +
+          '<div style="position:absolute;top:50%;left:50%;width:34px;height:34px;margin:-17px 0 0 -17px;border-radius:50%;background:#fff;border:3px solid #7c2d12;"></div>' +
+        '</div>' +
+        '<button class="btn btn-emerald" style="margin-top:12px;" onclick="wheelSpin()">🎯 بچرخان!</button>' +
+        '<div id="wheelMsg" class="muted" style="font-size:11px;margin-top:8px;"></div></div>';
+    }
+    async function wheelSpin() {
+      var btnMsg = document.getElementById("wheelMsg");
+      try {
+        var d = await api("/api/ms/game/wheel", {});
+        wheelRot += 360 * 5 + (360 - Number(d.index) * 45 - 22.5) - (wheelRot % 360);
+        var disk = document.getElementById("wheelDisk");
+        if (disk) disk.style.transform = "rotate(" + wheelRot + "deg)";
+        if (btnMsg) btnMsg.innerHTML = "⏳ در حال چرخیدن...";
+        setTimeout(function () {
+          if (btnMsg) btnMsg.innerHTML = "🎉 برنده شدی: <b>" + esc(d.prize) + "</b>";
+          showToast("🎉 " + d.prize);
+          renderGameLb();
+        }, 4100);
+      } catch (e) {
+        if (btnMsg) btnMsg.innerHTML = "❌ " + esc(e.message);
+      }
+    }
+    // ---- 🧩 جورچین لغت ----
+    var pzSt = { rounds: [], idx: 0, score: 0, cur: "" };
+    function gamePuzzleStart() {
+      var pool = GWORDS.slice().sort(function () { return Math.random() - 0.5; }).slice(0, 5);
+      pzSt = { rounds: pool, idx: 0, score: 0, cur: "" };
+      gamePuzzleRender();
+    }
+    function pzShuffle(w) {
+      var a = w.split("");
+      for (var i = a.length - 1; i > 0; i--) { var j = Math.floor(Math.random() * (i + 1)); var t = a[i]; a[i] = a[j]; a[j] = t; }
+      return a.join("") === w ? a.reverse().join("") : a.join("");
+    }
+    function gamePuzzleRender() {
+      var el = document.getElementById("gameArea");
+      if (!el) return;
+      if (pzSt.idx >= pzSt.rounds.length) {
+        el.innerHTML = '<div class="card" style="text-align:center;"><div style="font-size:32px;">🧩</div><b>پایان جورچین!</b><div class="stat-num" style="font-size:24px;">' + gd(pzSt.score) + '</div><div class="muted" style="font-size:11px;">امتیاز این بازی</div><button class="btn btn-sm btn-emerald" style="margin-top:8px;" onclick="gamePuzzleStart()">🔄 دوباره</button></div>';
+        return;
+      }
+      var r = pzSt.rounds[pzSt.idx];
+      el.innerHTML = '<div class="card" style="text-align:center;"><b>🧩 جورچین لغت (' + gd(pzSt.idx + 1) + ' از ' + gd(pzSt.rounds.length) + ')</b>' +
+        '<div style="margin:10px 0;font-size:26px;font-weight:800;letter-spacing:6px;color:#7c3aed;">' + pzShuffle(r.w) + '</div>' +
+        '<div class="muted" style="font-size:11px;">راهنمایی: ' + r.e + " " + esc(r.h) + '</div>' +
+        '<input id="pzIn" class="input" style="text-align:center;margin-top:9px;" placeholder="کلمه را بنویس..." oninput="pzSt.cur=this.value" />' +
+        '<button class="btn btn-emerald" style="margin-top:8px;" onclick="pzCheck()">بررسی ✓</button>' +
+        '<div id="pzMsg" class="muted" style="font-size:11px;margin-top:7px;"></div></div>';
+    }
+    async function pzCheck() {
+      var r = pzSt.rounds[pzSt.idx];
+      var v = String((document.getElementById("pzIn") || {}).value || "").trim();
+      if (v === r.w) {
+        pzSt.score += 20;
+        showToast("✅ درست!");
+        pzSt.idx++;
+        gamePuzzleRender();
+        if (pzSt.idx >= pzSt.rounds.length) await gameScore("puzzle", pzSt.score, "جورچین لغت");
+      } else {
+        var m = document.getElementById("pzMsg");
+        if (m) m.innerHTML = "❌ دوباره تلاش کن!";
+      }
+    }
+    // ---- ❓ درست / نادرست ----
+    var tfSt = { qs: [], idx: 0, score: 0 };
+    function gameTFStart() {
+      tfSt = { qs: GTF.slice().sort(function () { return Math.random() - 0.5; }).slice(0, 10), idx: 0, score: 0 };
+      gameTFRender();
+    }
+    function gameTFRender() {
+      var el = document.getElementById("gameArea");
+      if (!el) return;
+      if (tfSt.idx >= tfSt.qs.length) {
+        el.innerHTML = '<div class="card" style="text-align:center;"><div style="font-size:32px;">❓</div><b>پایان بازی!</b><div class="stat-num" style="font-size:24px;">' + gd(tfSt.score) + '</div><div class="muted" style="font-size:11px;">امتیاز از ' + gd(tfSt.qs.length * 10) + '</div><button class="btn btn-sm btn-emerald" style="margin-top:8px;" onclick="gameTFStart()">🔄 دوباره</button></div>';
+        return;
+      }
+      var q = tfSt.qs[tfSt.idx];
+      el.innerHTML = '<div class="card" style="text-align:center;"><b>❓ درست یا نادرست؟ (' + gd(tfSt.idx + 1) + ' از ' + gd(tfSt.qs.length) + ')</b>' +
+        '<div style="margin:14px 0;font-size:15px;font-weight:700;line-height:2;">' + esc(q.q) + '</div>' +
+        '<div style="display:flex;gap:8px;justify-content:center;">' +
+          '<button class="btn btn-emerald" style="flex:1;max-width:130px;" onclick="tfAnswer(1)">درست ✓</button>' +
+          '<button class="btn" style="flex:1;max-width:130px;background:#fee2e2;color:#b91c1c;" onclick="tfAnswer(0)">نادرست ✗</button>' +
+        '</div><div class="muted" style="margin-top:9px;font-size:11px;">امتیاز: ' + gd(tfSt.score) + '</div></div>';
+    }
+    async function tfAnswer(v) {
+      var q = tfSt.qs[tfSt.idx];
+      if (Number(v) === Number(q.a)) { tfSt.score += 10; showToast("✅ آفرین!"); }
+      else { showToast("❌ پاسخ درست: " + (q.a ? "درست بود" : "نادرست بود")); }
+      tfSt.idx++;
+      gameTFRender();
+      if (tfSt.idx >= tfSt.qs.length) await gameScore("truefalse", tfSt.score, "درست/نادرست");
+    }
+
+    // ---- 🖥 نمایشگر کلاس (چرخش خودکار) ----
+    var dispIv = null, dispSlide = 0, dispSlides = [];
+    async function openClassDisplay() {
+      try {
+        var lb = await api("/api/ms/game/leaderboard");
+        var ch = await api("/api/ms/challenge/current");
+        var schoolName = (session && (session.schoolName || session.school)) || "مدرسه‌ی ما";
+        var top = (lb.top || []).slice(0, 5);
+        var today = new Date();
+        var dateStr = "";
+        try { dateStr = galMonthLabel(today.toISOString().slice(0, 10)) + " " + gd(today.getDate()); } catch (e2) { dateStr = ""; }
+        dispSlides = [
+          '<div style="text-align:center;"><div style="font-size:56px;">🏫</div><div style="font-size:30px;font-weight:800;">' + esc(String(schoolName)) + '</div><div style="font-size:22px;margin-top:10px;">' + esc(dateStr) + '</div><div id="dispClock" style="font-size:64px;font-weight:800;direction:ltr;">--:--</div></div>',
+          '<div style="text-align:center;"><div style="font-size:34px;">🌟 ستاره‌های کلاس</div><div style="margin-top:16px;">' + (top.length ? top.map(function (r, i) {
+            return '<div style="font-size:26px;margin:9px 0;">' + ["🥇", "🥈", "🥉", "🏅", "🏅"][i] + " " + esc(r.name) + " — " + gd(r.total) + ' امتیاز</div>';
+          }).join("") : '<div style="font-size:22px;">به زودی ستاره‌ها این‌جا می‌درخشند ⭐</div>') + '</div></div>',
+          '<div style="text-align:center;"><div style="font-size:34px;">' + (ch && ch.challenge ? "🏆 چالش این هفته" : "📸 خاطرات امروز") + '</div>' +
+            (ch && ch.challenge ? '<div style="font-size:28px;margin-top:14px;line-height:2;">«' + esc(ch.challenge.theme) + '»</div>' : '') +
+            (ch && ch.star ? '<img src="' + ch.star.thumb + '" alt="برگزیده" style="width:190px;height:190px;object-fit:cover;border-radius:18px;margin-top:14px;" /><div style="font-size:18px;margin-top:8px;">⭐ ' + esc(ch.star.title || "") + '</div>' : '') + '</div>',
+          '<div style="text-align:center;"><div style="font-size:34px;">💛 جمله‌ی روز</div><div style="font-size:28px;margin-top:18px;line-height:2.2;">' + GQUOTES[today.getDate() % GQUOTES.length] + '</div></div>'
+        ];
+        var ov = document.createElement("div");
+        ov.id = "classDisplay";
+        ov.style.cssText = "position:fixed;inset:0;z-index:400;background:linear-gradient(135deg,#0f172a,#1e293b);color:#fff;";
+        ov.innerHTML = '<button style="position:absolute;top:14px;left:14px;background:rgba(255,255,255,0.15);color:#fff;border:none;border-radius:10px;padding:7px 14px;font-size:13px;cursor:pointer;z-index:2;" onclick="closeClassDisplay()">✕ خروج</button><div id="dispBody" style="height:100%;display:flex;align-items:center;justify-content:center;padding:30px;"></div>';
+        document.body.appendChild(ov);
+        dispSlide = 0;
+        var showSlide = function () {
+          var b = document.getElementById("dispBody");
+          if (!b) return;
+          b.innerHTML = dispSlides[dispSlide % dispSlides.length];
+          if (dispSlide % dispSlides.length === 0) {
+            var tick = function () {
+              var c = document.getElementById("dispClock");
+              if (!c) return;
+              var n = new Date();
+              c.textContent = String(n.getHours()).padStart(2, "0") + ":" + String(n.getMinutes()).padStart(2, "0");
+            };
+            tick();
+            setTimeout(tick, 12000);
+          }
+          dispSlide++;
+        };
+        showSlide();
+        dispIv = setInterval(showSlide, 12000);
+        document.addEventListener("keydown", function escH(e) {
+          if (e && e.key === "Escape") { closeClassDisplay(); document.removeEventListener("keydown", escH); }
+        });
+      } catch (e) { showToast("❌ " + e.message); }
+    }
+    function closeClassDisplay() {
+      if (dispIv) { clearInterval(dispIv); dispIv = null; }
+      var ov = document.getElementById("classDisplay");
+      if (ov && ov.parentNode) ov.parentNode.removeChild(ov);
     }
 
     // ==================== 🕰 کپسول زمان (نامه به خودم در پایان سال) ====================

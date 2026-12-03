@@ -1561,33 +1561,139 @@ const SCHOOL_JS = String.raw`
     }
 
     // ===== نمایش عکس با زوم کامل: نیشگون (Pinch) در موبایل، اسکرول ماوس، دوبار کلیک، و کشیدن برای جابه‌جایی =====
-    function viewPhoto(src) {
+    function viewPhoto(src, opts) {
+      opts = opts || {};
       if (!src) return;
       var old = document.getElementById("photoOverlay");
       if (old) old.remove();
+      var tags = Array.isArray(opts.tags) ? opts.tags.slice() : [];
+      var canEdit = !!opts.canEdit && Number(opts.photoId) > 0;
+      var tagMode = false;
       var ov = document.createElement("div");
       ov.id = "photoOverlay";
       ov.style.cssText = "position:fixed;inset:0;background:rgba(0,0,0,0.94);z-index:5000;display:flex;align-items:center;justify-content:center;overflow:hidden;touch-action:none;";
+      var capLine = "";
+      if (opts.title || opts.desc) {
+        capLine =
+          '<div id="zoomCap" style="position:absolute;top:66px;left:0;right:0;text-align:center;color:rgba(255,255,255,0.88);font-size:12.5px;pointer-events:none;padding:0 60px;line-height:1.8;">' +
+          (opts.title ? "<b>📸 " + esc(opts.title) + "</b>" : "") +
+          (opts.desc ? '<div style="font-size:11.5px;opacity:0.85;max-height:60px;overflow:auto;pointer-events:auto;">' + esc(opts.desc) + '</div>' : "") +
+          "</div>";
+      }
       ov.innerHTML =
-        '<img id="zoomImg" src="' + src + '" style="max-width:94%;max-height:84vh;border-radius:12px;transform-origin:center center;will-change:transform;user-select:none;-webkit-user-drag:none;cursor:zoom-in;" alt="" />' +
+        '<div id="zoomWrap" style="position:relative;transform-origin:center center;will-change:transform;">' +
+          '<img id="zoomImg" src="' + src + '" style="display:block;max-width:94vw;max-height:80vh;border-radius:12px;user-select:none;-webkit-user-drag:none;cursor:zoom-in;" alt="" />' +
+          '<div id="zoomMarks" style="position:absolute;inset:0;"></div>' +
+        '</div>' +
         '<button id="zoomClose" style="position:absolute;top:14px;left:14px;width:44px;height:44px;border-radius:50%;border:none;background:rgba(255,255,255,0.16);color:#fff;font-size:20px;cursor:pointer;">✕</button>' +
         '<a id="zoomDl" href="' + src + '" download="photo.jpg" style="position:absolute;top:14px;right:14px;width:44px;height:44px;border-radius:50%;background:rgba(255,255,255,0.16);color:#fff;font-size:19px;cursor:pointer;display:flex;align-items:center;justify-content:center;text-decoration:none;" title="دانلود">📥</a>' +
-        '<div style="position:absolute;bottom:14px;left:0;right:0;text-align:center;color:rgba(255,255,255,0.72);font-size:11px;pointer-events:none;padding:0 12px;">🔍 دوبار کلیک / اسکرول ماوس / نیشگون برای زوم — برای جابه‌جایی بکشید — ✕ برای بستن</div>';
+        (canEdit ? '<button id="zoomEdit" style="position:absolute;top:14px;right:66px;width:44px;height:44px;border-radius:50%;border:none;background:rgba(255,255,255,0.16);color:#fff;font-size:17px;cursor:pointer;" title="توضیحات و تگ">✏️</button>' : "") +
+        capLine +
+        '<div id="zoomHint" style="position:absolute;bottom:14px;left:0;right:0;text-align:center;color:rgba(255,255,255,0.72);font-size:11px;pointer-events:none;padding:0 12px;">🔍 دوبار کلیک / اسکرول ماوس / نیشگون برای زوم — برای جابه‌جایی بکشید — ✕ برای بستن</div>' +
+        '<div id="zoomEditPanel" style="display:none;position:absolute;bottom:0;left:0;right:0;background:rgba(16,16,26,0.97);padding:12px 14px 14px;max-height:46vh;overflow:auto;">' +
+          '<div style="color:#fff;font-size:12.5px;font-weight:bold;margin-bottom:6px;">✏️ توضیحات و تگ افراد</div>' +
+          '<textarea id="zDesc" rows="2" style="width:100%;box-sizing:border-box;border-radius:9px;border:1px solid rgba(255,255,255,0.25);background:rgba(255,255,255,0.1);color:#fff;padding:7px 9px;font-size:12px;resize:vertical;" placeholder="توضیح عکس (اختیاری)...">' + esc(opts.desc || "") + '</textarea>' +
+          '<div style="display:flex;gap:7px;flex-wrap:wrap;margin-top:8px;align-items:center;">' +
+            '<button id="zTagMode" class="btn btn-sm" style="background:rgba(255,255,255,0.16);color:#fff;">🏷 تگ‌گذاری: خاموش</button>' +
+            '<button id="zSave" class="btn btn-sm btn-emerald">💾 ذخیره</button>' +
+            '<span style="color:rgba(255,255,255,0.6);font-size:10.5px;">با روشن کردن تگ‌گذاری، روی عکس کلیک کنید و اسم را بنویسید</span>' +
+          '</div>' +
+          '<div id="zTagList" style="margin-top:8px;display:flex;flex-wrap:wrap;gap:6px;"></div>' +
+        '</div>';
       document.body.appendChild(ov);
-      var img = ov.querySelector("#zoomImg");
+      var img = document.getElementById("#zoomImg");
+      var wrap = document.getElementById("#zoomWrap");
+      var marksBox = document.getElementById("#zoomMarks");
       var scale = 1, tx = 0, ty = 0, dragging = false, sx = 0, sy = 0;
       var pts = new Map();
-      var pinchStart = 0, pinchBase = 1;
+      var pinchStart = 0, pinchBase = 1, movedFar = false, downX = 0, downY = 0;
+
+      function renderMarks() {
+        marksBox.innerHTML = tags.map(function (t, i) {
+          return '<div class="zMark" data-i="' + i + '" style="position:absolute;left:' + t.x + '%;top:' + t.y + '%;transform:translate(-50%,-50%);cursor:pointer;">' +
+            '<div style="width:18px;height:18px;border-radius:50%;background:rgba(255,255,255,0.92);border:2px solid #4f46e5;box-shadow:0 1px 6px rgba(0,0,0,0.5);"></div>' +
+            '<div class="zMarkName" style="display:none;position:absolute;top:21px;left:50%;transform:translateX(-50%);white-space:nowrap;background:rgba(20,20,30,0.92);color:#fff;font-size:11px;padding:3px 8px;border-radius:8px;">' + esc(t.name) + '</div>' +
+            (tagMode ? '<div class="zMarkDel" data-i="' + i + '" style="position:absolute;top:-7px;left:-7px;width:17px;height:17px;border-radius:50%;background:#e11d48;color:#fff;font-size:9px;display:flex;align-items:center;justify-content:center;">✕</div>' : "") +
+          '</div>';
+        }).join("");
+        var lst = document.getElementById("#zTagList");
+        if (lst) {
+          lst.innerHTML = tags.length
+            ? tags.map(function (t, i) {
+                return '<span style="background:rgba(255,255,255,0.14);color:#fff;font-size:10.5px;padding:3px 8px;border-radius:9px;">🏷 ' + esc(t.name) + ' <b data-del="' + i + '" style="cursor:pointer;color:#fda4af;">✕</b></span>';
+              }).join("")
+            : '<span style="color:rgba(255,255,255,0.5);font-size:10.5px;">هنوز تگی ثبت نشده</span>';
+        }
+      }
+      renderMarks();
+
+      marksBox.addEventListener("click", function (e) {
+        var del = e.target && e.target.getAttribute && e.target.getAttribute("data-del") !== null && e.target.classList && e.target.classList.contains("zMarkDel") ? e.target : null;
+        if (del) {
+          e.stopPropagation();
+          var di = Number(del.getAttribute("data-i"));
+          if (!isNaN(di)) { tags.splice(di, 1); renderMarks(); }
+          return;
+        }
+        var mk = e.target && e.target.closest ? e.target.closest(".zMark") : null;
+        if (mk) {
+          e.stopPropagation();
+          if (tagMode) return;
+          var nm = mk.querySelector(".zMarkName");
+          if (nm) nm.style.display = nm.style.display === "none" ? "block" : "none";
+        }
+      });
+      var tagListEl = document.getElementById("#zTagList");
+      if (tagListEl) {
+        tagListEl.addEventListener("click", function (e) {
+          var b = e.target && e.target.getAttribute ? e.target.getAttribute("data-del") : null;
+          if (b !== null && b !== undefined && b !== "") {
+            var di2 = Number(b);
+            if (!isNaN(di2)) { tags.splice(di2, 1); renderMarks(); }
+          }
+        });
+      }
+
       function apply() {
         if (scale < 1) scale = 1;
         if (scale > 6) scale = 6;
-        img.style.transform = "translate(" + tx + "px," + ty + "px) scale(" + scale + ")";
-        img.style.cursor = scale > 1 ? (dragging ? "grabbing" : "grab") : "zoom-in";
+        wrap.style.transform = "translate(" + tx + "px," + ty + "px) scale(" + scale + ")";
+        img.style.cursor = tagMode ? "crosshair" : (scale > 1 ? (dragging ? "grabbing" : "grab") : "zoom-in");
       }
-      ov.querySelector("#zoomClose").onclick = function (e) { e.stopPropagation(); ov.remove(); };
+      document.getElementById("#zoomClose").onclick = function (e) { e.stopPropagation(); ov.remove(); };
       ov.onclick = function (e) { if (e.target === ov) ov.remove(); };
+      var editBtn = document.getElementById("#zoomEdit");
+      if (editBtn) {
+        editBtn.onclick = function (e) {
+          e.stopPropagation();
+          var pn = document.getElementById("#zoomEditPanel");
+          if (pn) pn.style.display = pn.style.display === "none" ? "block" : "none";
+        };
+        var tmBtn = document.getElementById("#zTagMode");
+        tmBtn.onclick = function (e) {
+          e.stopPropagation();
+          tagMode = !tagMode;
+          tmBtn.textContent = tagMode ? "🏷 تگ‌گذاری: روشن" : "🏷 تگ‌گذاری: خاموش";
+          tmBtn.style.background = tagMode ? "rgba(79,70,229,0.85)" : "rgba(255,255,255,0.16)";
+          renderMarks();
+          apply();
+        };
+        document.getElementById("#zSave").onclick = async function (e) {
+          e.stopPropagation();
+          try {
+            var dsc = String((document.getElementById("#zDesc") || {}).value || "");
+            await api("/api/ms/gallery/update", { id: Number(opts.photoId), description: dsc, tags: tags });
+            showToast("✅ توضیحات و تگ‌ها ذخیره شد");
+            for (var gi = 0; gi < galAll.length; gi++) {
+              if (Number(galAll[gi].id) === Number(opts.photoId)) { galAll[gi].desc = dsc; galAll[gi].tags = tags.slice(); }
+            }
+            galRenderGrid();
+          } catch (err) { showToast("❌ " + err.message); }
+        };
+      }
       img.ondblclick = function (e) {
         e.preventDefault();
+        if (tagMode) return;
         if (scale > 1) { scale = 1; tx = 0; ty = 0; } else { scale = 2.2; }
         apply();
       };
@@ -1595,6 +1701,7 @@ const SCHOOL_JS = String.raw`
       img.onpointerdown = function (e) {
         try { img.setPointerCapture(e.pointerId); } catch (e2) {}
         pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        movedFar = false; downX = e.clientX; downY = e.clientY;
         if (pts.size === 1) { dragging = true; sx = e.clientX - tx; sy = e.clientY - ty; }
         else if (pts.size === 2) {
           var it = Array.from(pts.values());
@@ -1605,6 +1712,7 @@ const SCHOOL_JS = String.raw`
       img.onpointermove = function (e) {
         if (!pts.has(e.pointerId)) return;
         pts.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (Math.abs(e.clientX - downX) > 6 || Math.abs(e.clientY - downY) > 6) movedFar = true;
         if (pts.size === 2 && pinchStart > 0) {
           var it = Array.from(pts.values());
           var d = Math.hypot(it[0].x - it[1].x, it[0].y - it[1].y);
@@ -1616,6 +1724,19 @@ const SCHOOL_JS = String.raw`
       function upFn(e) { pts.delete(e.pointerId); if (pts.size < 2) pinchStart = 0; if (pts.size === 0) dragging = false; }
       img.onpointerup = upFn;
       img.onpointercancel = upFn;
+      img.addEventListener("click", function (e) {
+        if (!tagMode || movedFar) return;
+        e.preventDefault();
+        var rect = img.getBoundingClientRect();
+        if (!rect.width || !rect.height) return;
+        var xp = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
+        var yp = Math.max(0, Math.min(100, ((e.clientY - rect.top) / rect.height) * 100));
+        var name = "";
+        try { name = String(prompt("نام این فرد:", "") || "").trim(); } catch (e3) { name = ""; }
+        if (!name) return;
+        tags.push({ x: Math.round(xp * 10) / 10, y: Math.round(yp * 10) / 10, name: name.slice(0, 60) });
+        renderMarks();
+      });
       apply();
     }
 
@@ -1689,6 +1810,7 @@ const SCHOOL_JS = String.raw`
         '<div class="card">' +
           '<div class="muted" style="font-size:12px;margin-bottom:8px;">هرکس می‌تواند عکس‌های خاطرات کلاس را بگذارد؛ عکس‌ها بر اساس ماه گروه‌بندی می‌شوند و برای همیشه ذخیره می‌مانند 🌱</div>' +
           '<input id="galTitle" class="input" placeholder="عنوان (مثلاً: اردوی پاییزه / روز اول مدرسه) — اختیاری" />' +
+          '<label style="display:flex;align-items:center;gap:7px;margin-top:8px;font-size:11.5px;color:#374151;cursor:pointer;"><input type="checkbox" id="galHq" checked style="width:15px;height:15px;" /> ✨ بهبود هوشمند کیفیت عکس (وضوح بیشتر هنگام نمایش)</label>' +
           '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">' +
             '<button class="btn btn-emerald" onclick="document.getElementById(\'galFile\').click()">➕ افزودن عکس</button>' +
             '<input id="galFile" type="file" accept="image/*" multiple style="display:none;" onchange="galFilesPicked(this)" />' +
@@ -1701,7 +1823,28 @@ const SCHOOL_JS = String.raw`
       await galleryLoadMore(true);
     }
 
-    function compressImg(dataUrl, maxDim, quality, cb) {
+    // ✨ بهبود هوشمند کیفیت: افزایش وضوح (unsharp mask) روی بوم — رایگان، سریع و بدون تغییر محتوای عکس
+    function sharpenData(idat, amount) {
+      try {
+        var w = idat.width, h = idat.height, src = idat.data;
+        var out = new Uint8ClampedArray(src.length);
+        out.set(src);
+        var a = amount;
+        for (var y = 1; y < h - 1; y++) {
+          for (var x = 1; x < w - 1; x++) {
+            var i = (y * w + x) * 4;
+            for (var c = 0; c < 3; c++) {
+              var v = src[i + c] * (1 + 4 * a) - a * (src[i - 4 + c] + src[i + 4 + c] + src[i - 4 * w + c] + src[i + 4 * w + c]);
+              out[i + c] = v;
+            }
+          }
+        }
+        idat.data.set(out);
+      } catch (e) {}
+      return idat;
+    }
+    function compressImg(dataUrl, maxDim, quality, sharp, cb) {
+      if (typeof sharp === "function") { cb = sharp; sharp = false; }
       var img = new Image();
       img.onload = function () {
         try {
@@ -1710,7 +1853,15 @@ const SCHOOL_JS = String.raw`
           var cw = Math.max(1, Math.round(w * sc)), ch = Math.max(1, Math.round(h * sc));
           var c = document.createElement("canvas");
           c.width = cw; c.height = ch;
-          c.getContext("2d").drawImage(img, 0, 0, cw, ch);
+          var ctx = c.getContext("2d");
+          ctx.drawImage(img, 0, 0, cw, ch);
+          if (sharp && cw > 2 && ch > 2) {
+            try {
+              var idat = ctx.getImageData(0, 0, cw, ch);
+              sharpenData(idat, 0.32);
+              ctx.putImageData(idat, 0, 0);
+            } catch (e2) {}
+          }
           cb(c.toDataURL("image/jpeg", quality));
         } catch (e) { cb(dataUrl); }
       };
@@ -1722,17 +1873,24 @@ const SCHOOL_JS = String.raw`
       var files = Array.prototype.slice.call(input.files || []).slice(0, 8);
       input.value = "";
       if (!files.length) return;
-      showToast("⏳ در حال آماده‌سازی عکس‌ها...");
+      var hqEl = document.getElementById("galHq");
+      var hqOn = hqEl ? !!hqEl.checked : true;
+      showToast("⏳ در حال آماده‌سازی عکس‌ها" + (hqOn ? " با بهبود هوشمند کیفیت ✨..." : "..."));
       var pending = files.length;
       files.forEach(function (f) {
         var fr = new FileReader();
         fr.onload = function () {
-          compressImg(String(fr.result), 1280, 0.82, function (full) {
-            compressImg(String(fr.result), 260, 0.72, function (thumb) {
+          var src0 = String(fr.result);
+          var finish = function (full) {
+            compressImg(src0, 260, 0.72, false, function (thumb) {
               galStaged.push({ photo: full, thumb: thumb });
               pending--;
               if (pending === 0) galRenderStaged();
             });
+          };
+          compressImg(src0, 1600, 0.9, hqOn, function (full) {
+            if (full.length > 1550000) compressImg(src0, 1280, 0.85, hqOn, finish);
+            else finish(full);
           });
         };
         fr.readAsDataURL(f);
@@ -1770,8 +1928,17 @@ const SCHOOL_JS = String.raw`
       try {
         showToast("⏳ در حال باز کردن عکس...");
         var d = await api("/api/ms/gallery/photo?id=" + id);
-        if (d && d.photo) viewPhoto(d.photo);
-        else showToast("❌ عکس یافت نشد");
+        if (d && d.photo) {
+          var meta = null;
+          for (var i = 0; i < galAll.length; i++) if (Number(galAll[i].id) === Number(id)) meta = galAll[i];
+          viewPhoto(d.photo, {
+            photoId: Number(id),
+            title: d.title || (meta ? meta.title : ""),
+            desc: d.desc || (meta ? meta.desc : ""),
+            tags: Array.isArray(d.tags) ? d.tags : (meta && Array.isArray(meta.tags) ? meta.tags : []),
+            canEdit: meta ? galCanDelete(meta) : ["teacher", "admin", "super"].indexOf(session.role) >= 0
+          });
+        } else showToast("❌ عکس یافت نشد");
       } catch (e) { showToast("❌ " + e.message); }
     }
 

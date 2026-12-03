@@ -406,6 +406,33 @@ async function ensureSchoolTablesInner(db: D1Database): Promise<void> {
     try { await db.prepare(galAlt).run(); } catch { /* ستون از قبل موجود */ }
   }
   await db.prepare("CREATE TABLE IF NOT EXISTS bot_state (key TEXT PRIMARY KEY, value TEXT, updated TEXT)").run();
+  await db
+    .prepare(`CREATE TABLE IF NOT EXISTS ms_capsules (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL,
+      class_id INTEGER NOT NULL DEFAULT 0,
+      student_id INTEGER NOT NULL DEFAULT 0,
+      author_name TEXT DEFAULT '',
+      text TEXT DEFAULT '',
+      created_at TEXT,
+      open_at TEXT,
+      opened INTEGER DEFAULT 0
+    )`)
+    .run();
+  await db
+    .prepare(`CREATE TABLE IF NOT EXISTS ms_challenges (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      school_id INTEGER NOT NULL,
+      class_id INTEGER NOT NULL DEFAULT 0,
+      theme TEXT DEFAULT '',
+      week_start TEXT,
+      created_by TEXT DEFAULT '',
+      created_at TEXT
+    )`)
+    .run();
+  for (const galAlt2 of ["ALTER TABLE ms_gallery ADD COLUMN starred INTEGER DEFAULT 0", "ALTER TABLE ms_gallery ADD COLUMN challenge TEXT DEFAULT ''"]) {
+    try { await db.prepare(galAlt2).run(); } catch { /* ستون از قبل موجود */ }
+  }
   await db.prepare("CREATE TABLE IF NOT EXISTS ms_questions (id INTEGER PRIMARY KEY AUTOINCREMENT, school_id INTEGER, class_id INTEGER DEFAULT 0, subject TEXT DEFAULT '', chapter TEXT DEFAULT '', qtype TEXT DEFAULT 'mcq', text TEXT DEFAULT '', options TEXT DEFAULT '[]', answer TEXT DEFAULT '', created_by TEXT DEFAULT '', created_at TEXT DEFAULT '')").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS ms_exams (id INTEGER PRIMARY KEY AUTOINCREMENT, school_id INTEGER, class_id INTEGER, title TEXT DEFAULT '', subject TEXT DEFAULT '', question_ids TEXT DEFAULT '[]', duration_min INTEGER DEFAULT 20, start_at TEXT DEFAULT '', end_at TEXT DEFAULT '', status TEXT DEFAULT 'draft', created_by TEXT DEFAULT '', created_at TEXT DEFAULT '', published_at TEXT DEFAULT '')").run();
   await db.prepare("CREATE TABLE IF NOT EXISTS ms_exam_attempts (id INTEGER PRIMARY KEY AUTOINCREMENT, school_id INTEGER, exam_id INTEGER, student_id INTEGER, answers TEXT DEFAULT '{}', manual_scores TEXT DEFAULT '{}', score REAL DEFAULT 0, max_score REAL DEFAULT 0, auto_score REAL DEFAULT 0, started_at TEXT DEFAULT '', submitted_at TEXT DEFAULT '', status TEXT DEFAULT 'in_progress', late INTEGER DEFAULT 0)").run();
@@ -5137,7 +5164,7 @@ export async function handleMultiSchoolRequest(
     const page = Math.max(0, Number(url.searchParams.get("page") || 0));
     const per = 48;
     const rows = await db
-      .prepare("SELECT id, title, description, tags, thumb_b64, uploaded_by, uploaded_role, created_at FROM ms_gallery WHERE school_id = ? ORDER BY id DESC LIMIT ? OFFSET ?")
+      .prepare("SELECT id, title, description, tags, challenge, starred, thumb_b64, uploaded_by, uploaded_role, created_at FROM ms_gallery WHERE school_id = ? ORDER BY id DESC LIMIT ? OFFSET ?")
       .bind(schoolId, per, page * per)
       .all();
     const total: any = await db.prepare("SELECT COUNT(*) c FROM ms_gallery WHERE school_id = ?").bind(schoolId).first();
@@ -5146,6 +5173,8 @@ export async function handleMultiSchoolRequest(
         id: Number(r.id),
         title: String(r.title || ""),
         desc: String(r.description || ""),
+        challenge: String(r.challenge || ""),
+        starred: Number(r.starred) === 1,
         tags: (() => { try { return JSON.parse(String(r.tags || "[]")) || []; } catch { return []; } })(),
         thumb: String(r.thumb_b64 || ""),
         by: String(r.uploaded_by || ""),
@@ -5173,6 +5202,7 @@ export async function handleMultiSchoolRequest(
   if (path === "/api/ms/gallery/upload" && request.method === "POST") {
     const body = (await request.json().catch(() => ({}))) as any;
     const title = String(body.title || "").trim().slice(0, 120);
+    const challenge = String(body.challenge || "").replace(/\s+/g, " ").trim().slice(0, 80);
     const photos = Array.isArray(body.photos) ? body.photos.slice(0, 8) : [];
     if (!photos.length) return jsonOut({ error: "حداقل یک عکس انتخاب کنید." }, 400);
     const whoName = String(tok.name || "کاربر").slice(0, 60);
@@ -5187,8 +5217,8 @@ export async function handleMultiSchoolRequest(
       if (!thumb.startsWith("data:image/")) thumb = photo;
       if (thumb.length > 300000) thumb = photo;
       await db
-        .prepare("INSERT INTO ms_gallery (school_id, class_id, title, photo_b64, thumb_b64, uploaded_by, uploaded_role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-        .bind(schoolId, clsId, title, photo, thumb, whoName, whoRole, nowIso())
+        .prepare("INSERT INTO ms_gallery (school_id, class_id, title, challenge, photo_b64, thumb_b64, uploaded_by, uploaded_role, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .bind(schoolId, clsId, title, challenge, photo, thumb, whoName, whoRole, nowIso())
         .run();
       saved++;
     }
@@ -5230,6 +5260,124 @@ export async function handleMultiSchoolRequest(
     }
     await db.prepare("UPDATE ms_gallery SET description = ?, tags = ? WHERE id = ?").bind(description, JSON.stringify(tags), id).run();
     return jsonOut({ ok: true, description, tags });
+  }
+
+  // ---- 🖼 ستاره‌ی عکس برگزیده (معلم/مدیر) ----
+  if (path === "/api/ms/gallery/star" && request.method === "POST") {
+    if (!(isTeacher || isAdmin || isSuper)) return jsonOut({ error: "فقط معلم/مدیر می‌تواند عکس برگزیده انتخاب کند." }, 403);
+    const body = (await request.json().catch(() => ({}))) as any;
+    const id = Number(body.id || 0);
+    const r: any = await db.prepare("SELECT id, starred FROM ms_gallery WHERE id = ? AND school_id = ?").bind(id, schoolId).first();
+    if (!r) return jsonOut({ error: "عکس یافت نشد." }, 404);
+    const st = Number(r.starred) === 1 ? 0 : 1;
+    await db.prepare("UPDATE ms_gallery SET starred = ? WHERE id = ?").bind(st, id).run();
+    return jsonOut({ ok: true, starred: st });
+  }
+
+  // ---- 🕰 کپسول زمان (نامه‌ی دانش‌آموز به خودش در پایان سال) ----
+  if (path === "/api/ms/capsule/write" && request.method === "POST") {
+    if (!isStudent) return jsonOut({ error: "کپسول زمان مخصوص دانش‌آموزان است." }, 403);
+    const body = (await request.json().catch(() => ({}))) as any;
+    const text = String(body.text || "").trim().slice(0, 2000);
+    if (text.length < 5) return jsonOut({ error: "متن نامه کوتاه است (حداقل ۵ حرف)." }, 400);
+    const nowD = new Date();
+    let yearEnd = new Date(nowD.getFullYear(), 5, 21).toISOString();
+    if (String(yearEnd) < nowIso()) yearEnd = new Date(nowD.getFullYear() + 1, 5, 21).toISOString();
+    await db
+      .prepare("INSERT INTO ms_capsules (school_id, class_id, student_id, author_name, text, created_at, open_at, opened) VALUES (?, ?, ?, ?, ?, ?, ?, 0)")
+      .bind(schoolId, Number(tok.classId || 0), Number(tok.studentId || 0), String(tok.name || ""), text, nowIso(), yearEnd)
+      .run();
+    return jsonOut({ ok: true, openAt: yearEnd.split("T")[0] });
+  }
+
+  if (path === "/api/ms/capsule/list" && request.method === "GET") {
+    if (isStudent) {
+      const rows = ((await db.prepare("SELECT id, text, created_at, open_at, opened FROM ms_capsules WHERE school_id = ? AND student_id = ? ORDER BY id DESC").bind(schoolId, Number(tok.studentId || 0)).all()).results || []) as any[];
+      return jsonOut({
+        mine: rows.map((r: any) => ({ id: Number(r.id), text: String(r.text || ""), createdAt: String(r.created_at || "").split("T")[0], openAt: String(r.open_at || "").split("T")[0], opened: Number(r.opened) === 1 })),
+      });
+    }
+    if (!(isTeacher || isAdmin || isSuper)) return jsonOut({ error: "دسترسی نیست." }, 403);
+    const all = ((await db.prepare("SELECT id, author_name, text, created_at, open_at, opened FROM ms_capsules WHERE school_id = ? ORDER BY id DESC").bind(schoolId).all()).results || []) as any[];
+    const sealed = all.filter((r: any) => Number(r.opened) !== 1);
+    return jsonOut({
+      total: all.length,
+      sealed: sealed.length,
+      rows: all.map((r: any) => ({
+        id: Number(r.id),
+        author: String(r.author_name || ""),
+        createdAt: String(r.created_at || "").split("T")[0],
+        opened: Number(r.opened) === 1,
+        text: Number(r.opened) === 1 ? String(r.text || "") : "",
+      })),
+    });
+  }
+
+  if (path === "/api/ms/capsule/open" && request.method === "POST") {
+    if (!(isTeacher || isAdmin || isSuper)) return jsonOut({ error: "فقط معلم/مدیر می‌تواند کپسول‌ها را باز کند." }, 403);
+    await db.prepare("UPDATE ms_capsules SET opened = 1 WHERE school_id = ? AND opened = 0").bind(schoolId).run();
+    const rows = ((await db.prepare("SELECT id, author_name, text, created_at FROM ms_capsules WHERE school_id = ? AND opened = 1 ORDER BY id DESC").bind(schoolId).all()).results || []) as any[];
+    return jsonOut({
+      ok: true,
+      opened: rows.map((r: any) => ({ id: Number(r.id), author: String(r.author_name || ""), text: String(r.text || ""), createdAt: String(r.created_at || "").split("T")[0] })),
+    });
+  }
+
+  // ---- 🏆 چالش عکس هفتگی ----
+  if (path === "/api/ms/challenge/set" && request.method === "POST") {
+    if (!(isTeacher || isAdmin || isSuper)) return jsonOut({ error: "فقط معلم/مدیر می‌تواند چالش تعیین کند." }, 403);
+    const body = (await request.json().catch(() => ({}))) as any;
+    const theme = String(body.theme || "").replace(/\s+/g, " ").trim().slice(0, 80);
+    if (theme.length < 2) return jsonOut({ error: "موضوع چالش را بنویسید." }, 400);
+    await db
+      .prepare("INSERT INTO ms_challenges (school_id, class_id, theme, week_start, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(schoolId, Number(tok.classId || 0), theme, todayStr(), String(tok.name || ""), nowIso())
+      .run();
+    if (Number(body.announce) === 1) {
+      msTgBroadcast(db, deps, schoolId, 0, "🏆 چالش عکس این هفته: «" + theme + "»\nعکس‌هایتان را در گالری سایت اضافه کنید 📸").catch(() => {});
+    }
+    return jsonOut({ ok: true, theme });
+  }
+
+  if (path === "/api/ms/challenge/current" && request.method === "GET") {
+    const c: any = await db.prepare("SELECT id, theme, week_start, created_at FROM ms_challenges WHERE school_id = ? ORDER BY id DESC LIMIT 1").bind(schoolId).first();
+    const star: any = await db.prepare("SELECT id, thumb_b64, title FROM ms_gallery WHERE school_id = ? AND starred = 1 ORDER BY id DESC LIMIT 1").bind(schoolId).first();
+    return jsonOut({
+      challenge: c ? { id: Number(c.id), theme: String(c.theme || ""), weekStart: String(c.week_start || ""), createdAt: String(c.created_at || "").split("T")[0] } : null,
+      star: star ? { id: Number(star.id), thumb: String(star.thumb_b64 || ""), title: String(star.title || "") } : null,
+    });
+  }
+
+  // ---- 🗓 تایم‌لاین سال تحصیلی ----
+  if (path === "/api/ms/timeline" && request.method === "GET") {
+    const galRows = ((await db.prepare("SELECT id, title, thumb_b64, starred, created_at FROM ms_gallery WHERE school_id = ? ORDER BY id ASC").bind(schoolId).all()).results || []) as any[];
+    const certRows = ((await db.prepare("SELECT title, created_at FROM ms_certificates WHERE school_id = ? ORDER BY id ASC").bind(schoolId).all()).results || []) as any[];
+    const chRows = ((await db.prepare("SELECT theme, week_start, created_at FROM ms_challenges WHERE school_id = ? ORDER BY id ASC").bind(schoolId).all()).results || []) as any[];
+    const months: any = {};
+    const jkey = (iso: string): string => {
+      try {
+        const pp = String(iso || "").split("T")[0].split("-");
+        const j: any = (jalaali as any).toJalaali(parseInt(pp[0]), parseInt(pp[1]), parseInt(pp[2]));
+        return String(j.jy) + "/" + String(j.jm).padStart(2, "0");
+      } catch { return "سایر"; }
+    };
+    const mget = (k: string): any => {
+      if (!months[k]) months[k] = { key: k, photos: [], certs: [], challenges: [] };
+      return months[k];
+    };
+    for (const g of galRows) {
+      mget(jkey(String(g.created_at || ""))).photos.push({
+        id: Number(g.id),
+        thumb: String(g.thumb_b64 || ""),
+        title: String(g.title || ""),
+        date: String(g.created_at || "").split("T")[0],
+        starred: Number(g.starred) === 1,
+      });
+    }
+    for (const c of certRows) mget(jkey(String(c.created_at || ""))).certs.push({ title: String(c.title || ""), date: String(c.created_at || "").split("T")[0] });
+    for (const ch of chRows) mget(jkey(String(ch.created_at || ""))).challenges.push({ theme: String(ch.theme || ""), date: String(ch.week_start || String(ch.created_at || "").split("T")[0]) });
+    const keys = Object.keys(months).sort().reverse();
+    return jsonOut({ months: keys.map((k) => months[k]) });
   }
 
   // ---- 🤖 ابزارهای هوشمند یادگیری (کارگاه) ----

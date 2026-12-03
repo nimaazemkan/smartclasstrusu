@@ -346,6 +346,7 @@ const SCHOOL_JS = String.raw`
         { id: "live", icon: "🎥", label: "کلاس آنلاین" },
         { id: "quiz", icon: "🎮", label: "رقابت" },
         { id: "history", icon: "📜", label: "سوابق" },
+        { id: "capsule", icon: "🕰", label: "کپسول" },
         { id: "gallery", icon: "📸", label: "گالری" },
         { id: "pass", icon: "👤", label: "پروفایل" }
       ],
@@ -365,6 +366,7 @@ const SCHOOL_JS = String.raw`
         { id: "ai", icon: "🤖", label: "ابزار هوش" },
         { id: "class", icon: "🏆", label: "کلاس و کدها" },
         { id: "pchat", icon: "💬", label: "پیام اولیا" },
+        { id: "capsule", icon: "🕰", label: "کپسول" },
         { id: "gallery", icon: "📸", label: "گالری" },
         { id: "pass", icon: "👤", label: "پروفایل" }
       ],
@@ -377,6 +379,7 @@ const SCHOOL_JS = String.raw`
         { id: "class", icon: "🏆", label: "کلاس و کدها" },
         { id: "pchat", icon: "💬", label: "پیام اولیا" },
         { id: "admin", icon: "🏫", label: "مدیریت" },
+        { id: "capsule", icon: "🕰", label: "کپسول" },
         { id: "gallery", icon: "📸", label: "گالری" },
         { id: "pass", icon: "👤", label: "پروفایل" }
       ],
@@ -698,6 +701,9 @@ const SCHOOL_JS = String.raw`
         } else if (activeTab === "gallery") {
           await renderGallery(main);
           return;
+        } else if (activeTab === "capsule") {
+          await renderCapsule(main);
+          return;
         } else if (activeTab === "att" && session.role === "parent") {
           await renderParentAtt(main);
           return;
@@ -805,6 +811,9 @@ const SCHOOL_JS = String.raw`
           return;
         } else if (activeTab === "gallery") {
           await renderGallery(main);
+          return;
+        } else if (activeTab === "capsule") {
+          await renderCapsule(main);
           return;
         } else if (activeTab === "pchat" || activeTab === "msgm") {
           await renderMsgM(main);
@@ -1741,6 +1750,71 @@ const SCHOOL_JS = String.raw`
       apply();
     }
 
+    // ==================== 🕰 کپسول زمان (نامه به خودم در پایان سال) ====================
+    async function renderCapsule(main) {
+      main.innerHTML = '<div class="card" style="text-align:center;">⏳ در حال دریافت اطلاعات...</div>';
+      try {
+        if (["teacher", "admin", "super"].indexOf(session.role) >= 0) {
+          const d = await api("/api/ms/capsule/list");
+          main.innerHTML =
+            '<div class="section-title">🕰 کپسول‌های زمان کلاس</div>' +
+            '<div class="card" style="text-align:center;">' +
+              '<div style="font-size:34px;">💌</div>' +
+              '<div class="stat-num" style="font-size:26px;">' + Number(d.total || 0) + '</div>' +
+              '<div class="stat-label">نامه ثبت شده — <b>' + Number(d.sealed || 0) + '</b> تا باز شدن 🔒</div>' +
+              (Number(d.sealed || 0) > 0 ? '<button class="btn btn-emerald" style="margin-top:10px;" onclick="capsuleOpenAll()">🎉 باز کردن کپسول‌ها (جشن پایان سال)</button>' : '') +
+            '</div>' +
+            '<div id="capRows">' + ((d.rows || []).map(function (r) {
+              return '<div class="card">' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;">' +
+                  '<b>✍️ ' + esc(r.author) + '</b>' +
+                  '<span class="muted" style="font-size:10.5px;">' + esc(r.createdAt) + ' • ' + (r.opened ? "🎉 باز شده" : "🔒 مهر و موم") + '</span>' +
+                '</div>' +
+                (r.opened ? '<div style="margin-top:8px;font-size:12.5px;line-height:2;background:rgba(255,255,255,0.6);border-radius:10px;padding:10px 12px;white-space:pre-wrap;">' + esc(r.text) + '</div>' : '<div class="muted" style="margin-top:8px;font-size:11px;">این نامه تا باز شدن کپسول مخفی است 🔐</div>') +
+              '</div>';
+            }).join("") || '<div class="card" style="text-align:center;">هنوز نامه‌ای ثبت نشده 🌱</div>') + '</div>';
+          return;
+        }
+        // دانش‌آموز
+        const d2 = await api("/api/ms/capsule/list");
+        main.innerHTML =
+          '<div class="section-title">🕰 کپسول زمان — نامه‌ای به خودت در پایان سال 💛</div>' +
+          '<div class="card">' +
+            '<div class="muted" style="font-size:12px;line-height:2;">هر چه دلت می‌خواهد برای «خودت» بنویس: آرزوهایت، خاطرات امسال، حرف‌هایی که دوست داری آخر سال بخوانی ✨<br>نامه‌ها <b>قفل می‌شوند</b> و در جشن پایان سال باز می‌شوند 🔒🎉</div>' +
+            '<textarea id="capText" class="input" rows="5" placeholder="سلام خود آینده‌ام! امسال ..."></textarea>' +
+            '<button class="btn btn-emerald" style="margin-top:8px;" onclick="capsuleWrite()">🔒 ثبت و قفل در کپسول</button>' +
+          '</div>' +
+          '<div id="capRows">' + ((d2.mine || []).map(function (r) {
+            var days = Math.ceil((new Date(r.openAt) - Date.now()) / 86400000);
+            return '<div class="card">' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;">' +
+                '<b>💌 نامه‌ی ' + esc(r.createdAt) + '</b>' +
+                '<span class="muted" style="font-size:10.5px;">' + (r.opened ? "🎉 باز شده" : "🔒 تا " + esc(r.openAt) + (days > 0 ? " — " + days + " روز مانده" : "")) + '</span>' +
+              '</div>' +
+              (r.opened ? '<div style="margin-top:8px;font-size:12.5px;line-height:2;background:rgba(255,255,255,0.6);border-radius:10px;padding:10px 12px;white-space:pre-wrap;">' + esc(r.text) + '</div>' : '<div class="muted" style="margin-top:8px;font-size:11px;">قفل است 🔐 خودت هم نمی‌توانی بخوانی تا روز باز شدن!</div>') +
+            '</div>';
+          }).join("") || '<div class="card" style="text-align:center;">هنوز نامه‌ای ننوشته‌ای — اولین نامه‌ات را بنویس 🌱</div>') + '</div>';
+      } catch (e) { main.innerHTML = '<div class="card">❌ ' + esc(e.message) + '</div>'; }
+    }
+    async function capsuleWrite() {
+      try {
+        var tEl = document.getElementById("capText");
+        var t = String((tEl && tEl.value) || "").trim();
+        if (t.length < 5) return showToast("لطفاً نامه را بنویس (حداقل ۵ حرف)");
+        var d = await api("/api/ms/capsule/write", { text: t });
+        showToast("✅ نامه‌ات قفل شد 🔒 تا " + (d.openAt || "پایان سال") + " 💛");
+        await renderCapsule(document.getElementById("mainView") || document.querySelector("main"));
+      } catch (e) { showToast("❌ " + e.message); }
+    }
+    async function capsuleOpenAll() {
+      try {
+        if (!confirm("کپسول‌های زمان باز شوند؟ (جشن پایان سال 🎉)")) return;
+        var d = await api("/api/ms/capsule/open", {});
+        showToast("🎉 " + ((d.opened || []).length) + " نامه باز شد!");
+        await renderCapsule(document.getElementById("mainView") || document.querySelector("main"));
+      } catch (e) { showToast("❌ " + e.message); }
+    }
+
     // ==================== 📸 گالری خاطرات سال تحصیلی (برای همیشه) ====================
     var galAll = [];
     var galPage = 0;
@@ -1781,7 +1855,9 @@ const SCHOOL_JS = String.raw`
             return '<div style="position:relative;width:106px;">' +
               '<img src="' + x.thumb + '" style="width:106px;height:106px;object-fit:cover;border-radius:12px;cursor:zoom-in;" onclick="galOpen(' + x.id + ')" alt="" />' +
               (galCanDelete(x) ? '<button onclick="galDelete(' + x.id + ')" style="position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;border:none;background:rgba(0,0,0,0.55);color:#fff;font-size:11px;cursor:pointer;">✕</button>' : '') +
+              (["teacher", "admin", "super"].indexOf(session.role) >= 0 ? '<button onclick="event.stopPropagation();galToggleStar(' + x.id + ')" style="position:absolute;top:3px;right:3px;border:none;border-radius:8px;background:rgba(255,255,255,0.92);padding:1px 6px;font-size:11px;cursor:pointer;">' + (x.starred ? "⭐" : "☆") + '</button>' : (x.starred ? '<div style="position:absolute;top:3px;right:5px;font-size:15px;filter:drop-shadow(0 1px 2px rgba(0,0,0,0.4));">⭐</div>' : '')) +
               (x.title ? '<div class="muted" style="font-size:9.5px;line-height:1.3;margin-top:2px;overflow:hidden;height:24px;">' + esc(x.title) + '</div>' : '') +
+              (x.challenge ? '<div class="muted" style="font-size:8.5px;color:#92400e;">🏆 ' + esc(x.challenge) + '</div>' : '') +
               '<div class="muted" style="font-size:8.5px;">' + esc((x.role === "student" ? "🎓" : x.role === "parent" ? "👪" : x.role === "teacher" ? "👨‍🏫" : "🏫") + " " + (x.by || "")) + '</div>' +
             '</div>';
           }).join("") +
@@ -1793,6 +1869,95 @@ const SCHOOL_JS = String.raw`
           ? '<button class="btn btn-sm" onclick="galleryLoadMore()">📥 عکس‌های بیشتر (' + galAll.length + " از " + galTotal + ')</button>'
           : (galAll.length ? '<div class="muted" style="font-size:11px;">همه‌ی ' + galTotal + ' عکس نمایش داده شد 💛</div>' : '');
       }
+    }
+
+    // ---- 🏆 چالش هفتگی + 🗓 تایم‌لاین ----
+    var galMode = "grid";
+    var galChallengeTheme = "";
+    async function galSetMode(m) {
+      galMode = m;
+      var g = document.getElementById("galTabGrid"), t = document.getElementById("galTabTime");
+      if (g) g.className = "btn btn-sm " + (m === "grid" ? "btn-emerald" : "");
+      if (t) t.className = "btn btn-sm " + (m === "timeline" ? "btn-emerald" : "");
+      if (m === "grid") { galPage = 0; galAll = []; await galleryLoadMore(true); } else await galRenderTimeline();
+    }
+    async function galLoadBanner() {
+      try {
+        var d = await api("/api/ms/challenge/current");
+        galChallengeTheme = d.challenge ? String(d.challenge.theme || "") : "";
+        var wrap = document.getElementById("galChkWrap");
+        var chk = document.getElementById("galChk");
+        if (wrap) wrap.style.display = galChallengeTheme ? "flex" : "none";
+        if (chk) chk.checked = !!galChallengeTheme;
+        var canManage = ["teacher", "admin", "super"].indexOf(session.role) >= 0;
+        var html = "";
+        if (d.challenge) {
+          html += '<div class="card" style="background:linear-gradient(135deg,#fef3c7,#fde68a);border:1.5px solid #f59e0b;"><b>🏆 چالش عکس این هفته: «' + esc(d.challenge.theme) + '»</b><div class="muted" style="font-size:11px;margin-top:3px;">عکست را با ☑ «شرکت در چالش» در گالری بگذار 📸</div></div>';
+        }
+        if (d.star) {
+          html += '<div class="card" style="background:linear-gradient(135deg,#ecfdf5,#d1fae5);border:1.5px solid #10b981;display:flex;align-items:center;gap:10px;cursor:pointer;" onclick="galOpen(' + Number(d.star.id) + ')">' +
+            '<img src="' + d.star.thumb + '" alt="برگزیده" style="width:52px;height:52px;border-radius:12px;object-fit:cover;" />' +
+            '<div><b>⭐ عکس برگزیده‌ی هفته</b><div class="muted" style="font-size:11px;">' + esc(d.star.title || "") + '</div></div></div>';
+        }
+        if (canManage) html += '<div style="margin:6px 0;"><button class="btn btn-sm" onclick="galSetChallenge()">🏆 تعیین چالش هفته' + (d.challenge ? " (جدید)" : "") + '</button></div>';
+        var b = document.getElementById("galBanner");
+        if (b) b.innerHTML = html;
+      } catch (e) { /* بنر فرعی است */ }
+    }
+    async function galSetChallenge() {
+      try {
+        var theme = String(prompt("موضوع چالش عکس این هفته؟ (مثلاً: طبیعت پاییزی)") || "").trim();
+        if (!theme) return;
+        var ann = confirm("در تلگرام گروه هم اعلام شود؟");
+        await api("/api/ms/challenge/set", { theme: theme, announce: ann ? 1 : 0 });
+        showToast("🏆 چالش ثبت شد");
+        await galLoadBanner();
+      } catch (e) { showToast("❌ " + e.message); }
+    }
+    async function galToggleStar(id) {
+      try {
+        var d = await api("/api/ms/gallery/star", { id: Number(id) });
+        showToast(Number(d.starred) === 1 ? "⭐ عکس برگزیده شد!" : "برداشته شد");
+        await galLoadBanner();
+        if (galMode === "grid") { galPage = 0; galAll = []; await galleryLoadMore(true); } else await galRenderTimeline();
+      } catch (e) { showToast("❌ " + e.message); }
+    }
+    async function galRenderTimeline() {
+      var grid = document.getElementById("galGrid");
+      var more = document.getElementById("galMore");
+      if (more) more.innerHTML = "";
+      if (!grid) return;
+      grid.innerHTML = '<div class="card" style="text-align:center;">⏳ در حال ساخت تایم‌لاین...</div>';
+      try {
+        var d = await api("/api/ms/timeline");
+        var months = d.months || [];
+        if (!months.length) { grid.innerHTML = '<div class="card" style="text-align:center;">🗓 هنوز خاطره‌ای ثبت نشده</div>'; return; }
+        var canManage = ["teacher", "admin", "super"].indexOf(session.role) >= 0;
+        var JM = ["", "فروردین", "اردیبهشت", "خرداد", "تیر", "مرداد", "شهریور", "مهر", "آبان", "آذر", "دی", "بهمن", "اسفند"];
+        grid.innerHTML = months.map(function (m) {
+          var parts = String(m.key || "").split("/");
+          var label = parts.length === 2 ? (JM[parseInt(parts[1])] || parts[1]) + " " + parts[0] : String(m.key);
+          var items = "";
+          (m.challenges || []).forEach(function (c) {
+            items += '<div style="background:linear-gradient(135deg,#fef3c7,#fde68a);border-radius:11px;padding:7px 11px;font-size:11.5px;display:inline-block;margin:2px 4px 2px 0;">🏆 چالش «' + esc(c.theme) + '»</div>';
+          });
+          (m.certs || []).forEach(function (c) {
+            items += '<div style="background:linear-gradient(135deg,#ede9fe,#ddd6fe);border-radius:11px;padding:7px 11px;font-size:11.5px;display:inline-block;margin:2px 4px 2px 0;">🏅 ' + esc(c.title) + '</div>';
+          });
+          var thumbs = (m.photos || []).map(function (x) {
+            return '<div style="position:relative;display:inline-block;margin:3px;">' +
+              '<img src="' + x.thumb + '" alt="خاطره" style="width:72px;height:72px;object-fit:cover;border-radius:11px;cursor:pointer;" onclick="galOpen(' + Number(x.id) + ')" />' +
+              (x.starred ? '<div style="position:absolute;top:3px;right:4px;font-size:13px;">⭐</div>' : '') +
+              (canManage ? '<button style="position:absolute;bottom:3px;left:3px;background:rgba(255,255,255,0.85);border:none;border-radius:8px;padding:1px 5px;font-size:11px;cursor:pointer;" onclick="event.stopPropagation();galToggleStar(' + Number(x.id) + ')">' + (x.starred ? "⭐" : "☆") + '</button>' : '') +
+            '</div>';
+          }).join("");
+          return '<div class="card" style="border-right:4px solid #8b5cf6;margin-bottom:10px;">' +
+            '<b style="color:#6d28d9;">📅 ' + esc(label) + '</b>' +
+            (items ? '<div style="margin-top:6px;">' + items + '</div>' : '') +
+            (thumbs ? '<div style="margin-top:6px;">' + thumbs + '</div>' : '<div class="muted" style="margin-top:5px;font-size:11px;">عکسی در این ماه ثبت نشده</div>') +
+          '</div>';
+        }).join("");
+      } catch (e) { grid.innerHTML = '<div class="card">❌ ' + esc(e.message) + '</div>'; }
     }
 
     async function galleryLoadMore(reset) {
@@ -1810,10 +1975,16 @@ const SCHOOL_JS = String.raw`
       galAll = []; galPage = 0; galTotal = 0; galStaged = [];
       main.innerHTML =
         '<div class="section-title">📸 گالری خاطرات سال تحصیلی — برای همیشه می‌ماند 💛</div>' +
+        '<div id="galBanner"></div>' +
+        '<div style="display:flex;gap:7px;flex-wrap:wrap;margin:8px 0;">' +
+          '<button id="galTabGrid" class="btn btn-sm btn-emerald" onclick="galSetMode(\'grid\')">📸 گالری</button>' +
+          '<button id="galTabTime" class="btn btn-sm" onclick="galSetMode(\'timeline\')">🗓 تایم‌لاین سال</button>' +
+        '</div>' +
         '<div class="card">' +
           '<div class="muted" style="font-size:12px;margin-bottom:8px;">هرکس می‌تواند عکس‌های خاطرات کلاس را بگذارد؛ عکس‌ها بر اساس ماه گروه‌بندی می‌شوند و برای همیشه ذخیره می‌مانند 🌱</div>' +
           '<input id="galTitle" class="input" placeholder="عنوان (مثلاً: اردوی پاییزه / روز اول مدرسه) — اختیاری" />' +
           '<label style="display:flex;align-items:center;gap:7px;margin-top:8px;font-size:11.5px;color:#374151;cursor:pointer;"><input type="checkbox" id="galHq" checked style="width:15px;height:15px;" /> ✨ بهبود هوشمند کیفیت عکس (وضوح بیشتر هنگام نمایش)</label>' +
+          '<label id="galChkWrap" style="display:none;align-items:center;gap:7px;margin-top:6px;font-size:11.5px;color:#92400e;cursor:pointer;"><input type="checkbox" id="galChk" style="width:15px;height:15px;" /> 🏆 شرکت در چالش این هفته</label>' +
           '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">' +
             '<button class="btn btn-emerald" onclick="document.getElementById(\'galFile\').click()">➕ افزودن عکس</button>' +
             '<input id="galFile" type="file" accept="image/*" multiple style="display:none;" onchange="galFilesPicked(this)" />' +
@@ -1824,6 +1995,7 @@ const SCHOOL_JS = String.raw`
         '<div id="galGrid"><div class="card" style="text-align:center;">⏳ در حال بارگذاری...</div></div>' +
         '<div id="galMore" style="text-align:center;margin:10px 0;"></div>';
       await galleryLoadMore(true);
+      await galLoadBanner();
     }
 
     // ✨ بهبود هوشمند کیفیت: افزایش وضوح (unsharp mask) روی بوم — رایگان، سریع و بدون تغییر محتوای عکس
@@ -1919,7 +2091,8 @@ const SCHOOL_JS = String.raw`
       try {
         if (!galStaged.length) return showToast("ابتدا عکس انتخاب کنید");
         var title = ((document.getElementById("galTitle") || {}).value || "").trim();
-        await api("/api/ms/gallery/upload", { title: title, photos: galStaged });
+        var chkEl = document.getElementById("galChk");
+        await api("/api/ms/gallery/upload", { title: title, challenge: chkEl && chkEl.checked ? galChallengeTheme : "", photos: galStaged });
         showToast("✅ عکس‌ها در گالری ثبت شد 💛");
         galStaged = []; galRenderStaged();
         var ti = document.getElementById("galTitle"); if (ti) ti.value = "";

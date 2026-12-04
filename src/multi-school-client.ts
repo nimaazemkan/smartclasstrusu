@@ -1714,8 +1714,9 @@ const SCHOOL_JS = String.raw`
 
     // ==================== 🏠 خانه‌ی پویا (همه‌ی نقش‌ها) ====================
     async function renderHomeNew(main, d) {
-      var ch = null, chStar = null;
+      var ch = null, chStar = null, tday = null;
       try { var chd = await api("/api/ms/challenge/current"); ch = chd.challenge; chStar = chd.star; } catch (e0) {}
+      try { tday = await api("/api/ms/today"); } catch (e0b) {}
       var hour = new Date().getHours();
       var greet = hour < 11 ? "صبح بخیر" : hour < 17 ? "روز بخیر" : hour < 21 ? "عصر بخیر" : "شب بخیر";
       var HQUOTES = [
@@ -1765,6 +1766,19 @@ const SCHOOL_JS = String.raw`
           '<p style="margin:2px 0;">🏫 ' + schoolName + ' • کلاس ' + classLabel + ' • 📅 ' + esc(dateStr) + '</p>' +
           '<div style="margin-top:8px;background:rgba(255,255,255,0.16);border-radius:12px;padding:8px 12px;font-size:12px;line-height:2;">💬 ' + quote + '</div>' +
         '</div>' +
+        (tday ? '<div class="card" style="margin-top:10px;position:relative;overflow:hidden;">' +
+          '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">' +
+            '<b style="font-size:13.5px;">📅 امروز ' + esc(tday.weekdayFa || "") + ' — ' + esc(tday.dateJ || "") + ' خورشیدی</b>' +
+            '<span class="muted" style="font-size:10.5px;">🕌 ' + esc(tday.hijri || "") + '</span>' +
+          '</div>' +
+          ((tday.occasions || []).length ? '<div style="margin-top:8px;display:flex;gap:5px;flex-wrap:wrap;">' + tday.occasions.map(function (o) {
+            return '<span style="background:linear-gradient(135deg,#eef2ff,#e0e7ff);color:#3730a3;font-size:10.5px;border-radius:99px;padding:4px 10px;">' + esc(o) + '</span>';
+          }).join("") + '</div>' : '') +
+          ((tday.events || []).length ? '<div style="margin-top:8px;">' + tday.events.map(function (eItem) {
+            return '<div style="font-size:11px;line-height:2;background:#f9fafb;border-radius:10px;padding:6px 10px;margin-top:4px;">📜 ' + esc(eItem) + '</div>';
+          }).join("") + '</div>' : '') +
+          (!(tday.occasions || []).length && !(tday.events || []).length ? '<div class="muted" style="font-size:11px;margin-top:6px;">امروز مناسبت ثبت‌شده‌ای نیست — اما روز خوبی بساز 💛</div>' : '') +
+        '</div>' : '') +
         '<div class="stat-grid" style="margin-top:10px;">' +
           '<div class="stat-card" style="border:1px solid rgba(245,158,11,0.45);"><div class="stat-ico">⭐</div><div class="stat-num">' + gd(pts) + '</div><div class="stat-label">امتیاز من</div></div>' +
           '<div class="stat-card" style="border:1px solid rgba(249,115,22,0.5);"><div class="stat-ico">🔥</div><div class="stat-num">' + gd(streak) + '</div><div class="stat-label">استریک روزها</div></div>' +

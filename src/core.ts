@@ -5106,7 +5106,7 @@ function scSafeFetch(input: any, init?: any): Promise<Response> {
   } catch {}
   return fetch(input as any, init as any);
 }
-function createBot(env: Env) {
+export function createBot(env: Env) {
   const bot = new Bot(BOT_TOKEN, { client: { fetch: scSafeFetch } } as any);
   // اطلاعات ربات را مستقیم تنظیم کن تا init()/getMe (که روی Workers کند/معطل می‌شود) لازم نباشد
   bot.botInfo = {
@@ -5237,7 +5237,7 @@ function createBot(env: Env) {
   // ------------------- دکمه‌های دانش‌آموز -------------------
   // ===== زیرمنوهای گروه‌بندی: دکمه‌های اینلاین → همان هندلرهای همیشگی =====
   bot.callbackQuery(/^ms:m:/, async (ctx) => {
-    const slug = String(ctx.callbackQuery?.data || "").slice(4);
+    const slug = String(ctx.callbackQuery?.data || "").slice(5);
     const MMAP: Record<string, string> = {
       qa: "❓ پرسش و پاسخ", lab: "🧠 کارگاه یادگیری", mission: "🎯 ماموریت روز", comp: "🎮 رقابت و جوایز",
       quizai: "🤖 کوییز AI", quizpdf: "📄 کوییز از PDF/متن", quiz: "🎲 کوییز", quizmulti: "📝 کوییز چندتایی",
@@ -8230,6 +8230,27 @@ function createBot(env: Env) {
       "🎮 کلاس و سرگرمی", "📣 اطلاعیه‌ها", "☰ همه امکانات", "🕰 کپسول زمان", "🎡 گردونه شانس",
       "🎯 حدس کلمه", "📄 کارنامه من", "🗓 تایم‌لاین سال", "🏆 چالش هفته", "🌐 اپ کامل", "🎥 کلاس آنلاین",
       "📅 امروز", "امروز چه روزی است",
+      "🤖 کوییز AI",
+      "📄 کوییز از PDF/متن",
+      "🎲 کوییز",
+      "📝 کوییز چندتایی",
+      "👨‍🏫 ابزارهای هوشمند کلاس",
+      "📋 لیست",
+      "🏆 رتبه‌بندی",
+      "📋 غایبین",
+      "⏰ ددلاین‌ها",
+      "📊 اکسل",
+      "📈 نمودار",
+      "🎁 برنده",
+      "🔥 استریک‌ها",
+      "🎂 تولدها",
+      "📊 گزارش هفتگی",
+      "📣 ارسال همگانی",
+      "💡 انگیزشی",
+      "🎰 قرعه‌کشی",
+      "♻️ ریست",
+      "🏫 پنل مدیر",
+      "👨‍🏫 منوی معلم",
     ];
     if (menuBtns.includes(ctx.message.text)) return;
 

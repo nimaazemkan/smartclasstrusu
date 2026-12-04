@@ -868,38 +868,23 @@ async function isSchoolAdmin(db: D1Database, uid?: number): Promise<boolean> {
 }
 function adminKeyboard(): Keyboard {
   return new Keyboard()
-    .text("📊 آمار مدرسه").text("🏫 کلاس‌ها").row()
-    .text("📋 لیست").text("🎂 تولدها").row()
-    .text("🏆 رتبه‌بندی").text("📣 ارسال همگانی").row()
-    .text("👨‍🏫 منوی معلم").text("📸 گالری").resized().persistent();
+    .text("📋 مدیریت کلاس").text("📊 آمار مدرسه").row()
+    .text("🎓 آموزش").text("📣 اطلاعیه‌ها").row()
+    .text("🎮 کلاس و سرگرمی").text("☰ همه امکانات").row()
+    .resized().persistent();
 }
 function teacherKeyboard(): Keyboard {
   return new Keyboard()
-    .text("❓ پرسش و پاسخ").text("👨‍🏫 ابزارهای هوشمند کلاس").row()
-    .text("📋 لیست").text("🏆 رتبه‌بندی").row()
-    .text("📅 تکالیف").text("📋 غایبین").row()
-    .text("⏰ ددلاین‌ها").text("📊 اکسل").row()
-    .text("📈 نمودار").text("🎁 برنده").row()
-    .text("🔥 استریک‌ها").text("🎂 تولدها").row()
-    .text("📊 گزارش هفتگی").text("🎲 کوییز").row()
-    .text("🤖 کوییز AI").text("📝 کوییز چندتایی").row()
-    .text("📄 کوییز از PDF/متن").text("🎰 قرعه‌کشی").row()
-    .text("📣 ارسال همگانی").text("💡 انگیزشی").row()
-    .text("🏫 پنل مدیر").text("♻️ ریست").row()
-    .text("📸 گالری").text("📖 راهنما").resized().persistent();
+    .text("📋 مدیریت کلاس").text("🎓 آموزش").row()
+    .text("🎮 کلاس و سرگرمی").text("📣 اطلاعیه‌ها").row()
+    .text("📅 تکالیف").text("☰ همه امکانات").row()
+    .resized().persistent();
 }
 function studentKeyboard(): Keyboard {
   return new Keyboard()
-    .text("❓ پرسش و پاسخ").row()
-    .text("🎮 رقابت و جوایز").text("🧠 کارگاه یادگیری").row()
-    .text("🌟 امتیاز من").text("🏆 رتبه من").row()
-    .text("📤 ارسال تکلیف").text("📅 تاریخچه من").row()
-    .text("🏅 نشان‌های من").text("🔥 استریک من").row()
-    .text("📈 نمودار من").text("🎂 تولد من").row()
-    .text("🎯 ماموریت روز").text("🏅 سطح من").row()
-    .text("🖥 پنل من").text("📸 گالری")
-    .row()
-    .text("📖 راهنما")
+    .text("📚 یادگیری").text("🎮 سرگرمی").row()
+    .text("📸 خاطرات").text("📊 وضعیت من").row()
+    .text("📤 ارسال تکلیف").text("☰ همه امکانات").row()
     .resized().persistent();
 }
 
@@ -5250,6 +5235,48 @@ function createBot(env: Env) {
   });
 
   // ------------------- دکمه‌های دانش‌آموز -------------------
+  // ===== زیرمنوهای گروه‌بندی: دکمه‌های اینلاین → همان هندلرهای همیشگی =====
+  bot.callbackQuery(/^ms:m:/, async (ctx) => {
+    const slug = String(ctx.callbackQuery?.data || "").slice(4);
+    const MMAP: Record<string, string> = {
+      qa: "❓ پرسش و پاسخ", lab: "🧠 کارگاه یادگیری", mission: "🎯 ماموریت روز", comp: "🎮 رقابت و جوایز",
+      quizai: "🤖 کوییز AI", quizpdf: "📄 کوییز از PDF/متن", quiz: "🎲 کوییز", quizmulti: "📝 کوییز چندتایی",
+      tools: "👨‍🏫 ابزارهای هوشمند کلاس",
+      wheelgo: "🎡 گردونه شانس", wordgo: "🎯 حدس کلمه", capgo: "🕰 کپسول زمان", appfull: "🌐 اپ کامل",
+      gallerygo: "📸 گالری", timego: "🗓 تایم‌لاین سال", chgo: "🏆 چالش هفته", livego: "🎥 کلاس آنلاین",
+      mypts: "🌟 امتیاز من", myrank: "🏆 رتبه من", myhist: "📅 تاریخچه من", mybadges: "🏅 نشان‌های من",
+      mystreak: "🔥 استریک من", mychart: "📈 نمودار من", mylevel: "🏅 سطح من", mybday: "🎂 تولد من",
+      mycard: "📄 کارنامه من", mypanel: "🖥 پنل من",
+      list: "📋 لیست", rankall: "🏆 رتبه‌بندی", absent: "📋 غایبین", deadlines: "⏰ ددلاین‌ها",
+      excel: "📊 اکسل", chart: "📈 نمودار", winner: "🎁 برنده", streaks: "🔥 استریک‌ها",
+      bdays: "🎂 تولدها", weekly: "📊 گزارش هفتگی",
+      broadcast: "📣 ارسال همگانی", motivate: "💡 انگیزشی", raffle: "🎰 قرعه‌کشی", reset: "♻️ ریست",
+      adminpanel: "🏫 پنل مدیر", teachermenu: "👨‍🏫 منوی معلم", help: "📖 راهنما",
+    };
+    const target = MMAP[slug];
+    try { await ctx.answerCallbackQuery(); } catch {}
+    if (!target) return;
+    const chat = ctx.callbackQuery?.message?.chat;
+    const from = ctx.callbackQuery?.from;
+    if (!chat || !from) return;
+    const fake: any = {
+      update_id: Date.now(),
+      message: { message_id: Number(ctx.callbackQuery?.message?.message_id || 0) + 700000, date: Math.floor(Date.now() / 1000), chat, from, text: target },
+    };
+    let handled = false;
+    try {
+      handled = await handleMsTgUpdate(fake, env.telegram_bot_db, {
+        defaultBotToken: BOT_TOKEN,
+        normalizeDigits,
+        teacherTgIds: [String(TEACHER_ID)],
+        transcribeAudio: async (audioDataUrl: string) => await dataUrlToTranscript(env, audioDataUrl),
+      } as any);
+    } catch {}
+    if (!handled) {
+      try { await bot.handleUpdate(fake); } catch {}
+    }
+  });
+
   bot.hears("🌟 امتیاز من", async (ctx) => {
     const userId = ctx.from?.id; if (!userId) return;
     const student = await getStudent(env.telegram_bot_db, userId);
@@ -8199,6 +8226,9 @@ function createBot(env: Env) {
       "🌟 امتیاز من", "🏆 رتبه من", "📤 ارسال تکلیف", "📅 تاریخچه من",
       "🏅 نشان‌های من", "🔥 استریک من", "📈 نمودار من", "🎂 تولد من",
       "🎯 ماموریت روز", "🏅 سطح من", "🖥 پنل من", "📖 راهنما", "📸 گالری",
+      "📚 یادگیری", "🎮 سرگرمی", "📸 خاطرات", "📊 وضعیت من", "📋 مدیریت کلاس", "🎓 آموزش",
+      "🎮 کلاس و سرگرمی", "📣 اطلاعیه‌ها", "☰ همه امکانات", "🕰 کپسول زمان", "🎡 گردونه شانس",
+      "🎯 حدس کلمه", "📄 کارنامه من", "🗓 تایم‌لاین سال", "🏆 چالش هفته", "🌐 اپ کامل", "🎥 کلاس آنلاین",
     ];
     if (menuBtns.includes(ctx.message.text)) return;
 

@@ -341,51 +341,35 @@ const SCHOOL_JS = String.raw`
     var NAVS = {
       student: [
         { id: "home", icon: "🏠", label: "خانه" },
-        { id: "ai", icon: "❓", label: "پرسش AI" },
-        { id: "lab", icon: "🧠", label: "کارگاه" },
-        { id: "live", icon: "🎥", label: "کلاس آنلاین" },
-        { id: "quiz", icon: "🎮", label: "رقابت" },
-        { id: "games", icon: "🎲", label: "بازی‌ها" },
-        { id: "history", icon: "📜", label: "سوابق" },
-        { id: "capsule", icon: "🕰", label: "کپسول" },
-        { id: "gallery", icon: "📸", label: "گالری" },
-        { id: "pass", icon: "👤", label: "پروفایل" }
+        { id: "ai", icon: "📚", label: "یادگیری" },
+        { id: "live", icon: "🎥", label: "کلاس" },
+        { id: "games", icon: "🎲", label: "بازی" },
+        { id: "gallery", icon: "📸", label: "خاطرات" },
+        { id: "pass", icon: "👤", label: "من" }
       ],
       parent: [
-        { id: "report", icon: "📊", label: "کارنامه زنده" },
-        { id: "att", icon: "📅", label: "حضور و تکالیف" },
-        { id: "certs", icon: "🏅", label: "افتخارات" },
-        { id: "chat", icon: "💬", label: "ارتباط با معلم" },
-        { id: "games", icon: "🎲", label: "بازی‌ها" },
-        { id: "gallery", icon: "📸", label: "گالری" },
-        { id: "pass", icon: "👤", label: "پروفایل" }
+        { id: "report", icon: "📊", label: "کارنامه" },
+        { id: "att", icon: "📅", label: "حضور" },
+        { id: "chat", icon: "💬", label: "معلم" },
+        { id: "games", icon: "🎲", label: "بازی" },
+        { id: "gallery", icon: "📸", label: "خاطرات" },
+        { id: "pass", icon: "👤", label: "من" }
       ],
       teacher: [
-        { id: "dash", icon: "📊", label: "داشبورد" },
+        { id: "dash", icon: "🏠", label: "خانه" },
+        { id: "inbox", icon: "📥", label: "تاییدها" },
+        { id: "class", icon: "📋", label: "کلاس" },
         { id: "live", icon: "🎥", label: "کلاس آنلاین" },
-        { id: "inbox", icon: "📥", label: "صندوق تایید" },
-        { id: "att", icon: "✅", label: "حضوروغیاب" },
-        { id: "ai", icon: "🤖", label: "ابزار هوش" },
-        { id: "class", icon: "🏆", label: "کلاس و کدها" },
-        { id: "pchat", icon: "💬", label: "پیام اولیا" },
-        { id: "games", icon: "🎲", label: "بازی‌ها" },
-        { id: "capsule", icon: "🕰", label: "کپسول" },
-        { id: "gallery", icon: "📸", label: "گالری" },
-        { id: "pass", icon: "👤", label: "پروفایل" }
+        { id: "gallery", icon: "📸", label: "خاطرات" },
+        { id: "pass", icon: "👤", label: "من" }
       ],
       admin: [
-        { id: "dash", icon: "📊", label: "داشبورد" },
-        { id: "live", icon: "🎥", label: "کلاس آنلاین" },
-        { id: "inbox", icon: "📥", label: "صندوق تایید" },
-        { id: "att", icon: "✅", label: "حضوروغیاب" },
-        { id: "ai", icon: "🤖", label: "ابزار هوش" },
-        { id: "class", icon: "🏆", label: "کلاس و کدها" },
-        { id: "pchat", icon: "💬", label: "پیام اولیا" },
+        { id: "dash", icon: "🏠", label: "خانه" },
         { id: "admin", icon: "🏫", label: "مدیریت" },
-        { id: "games", icon: "🎲", label: "بازی‌ها" },
-        { id: "capsule", icon: "🕰", label: "کپسول" },
-        { id: "gallery", icon: "📸", label: "گالری" },
-        { id: "pass", icon: "👤", label: "پروفایل" }
+        { id: "inbox", icon: "📥", label: "تاییدها" },
+        { id: "live", icon: "🎥", label: "کلاس آنلاین" },
+        { id: "gallery", icon: "📸", label: "خاطرات" },
+        { id: "pass", icon: "👤", label: "من" }
       ],
       super: [
         { id: "home", icon: "🏠", label: "نمای کلی" },
@@ -577,68 +561,8 @@ const SCHOOL_JS = String.raw`
         if (activeTab === "pass") { await renderPass(main); return; }
         var d = await ensureHome();
         if (activeTab === "home") {
-          var liveBanner = session.role === "student" ? renderLiveBannerHtml(d.live) : "";
-          var subjHtml = (d.subjects || []).length
-            ? d.subjects.map(function (s) {
-                return '<div class="stat-card" style="cursor:pointer;">' +
-                  '<div class="stat-ico">📚</div>' +
-                  '<div class="stat-num" style="font-size:14px;">' + esc(s.subject) + '</div>' +
-                  '<div class="stat-label">👨‍🏫 ' + esc(s.teacherName) + '</div>' +
-                '</div>';
-              }).join("")
-            : '<div class="muted">هنوز درسی برای کلاس شما تعریف نشده است.</div>';
-          main.innerHTML =
-            liveBanner +
-            '<div class="hero" style="padding:18px 14px;">' +
-              '<div class="hero-icon">🎓</div>' +
-              '<h1>سلام ' + esc(d.student ? d.student.name : session.name) + '!</h1>' +
-              '<p>🏫 ' + esc(d.school.name) + ' • کلاس ' + esc(d.class.label) + '</p>' +
-            '</div>' +
-            '<div class="stat-grid">' +
-              '<div class="stat-card" style="border:1px solid rgba(245,158,11,0.45);"><div class="stat-ico">⭐</div><div class="stat-num">' + d.points.total + '</div><div class="stat-label">امتیاز من</div></div>' +
-              '<div class="stat-card" style="border:1px solid rgba(249,115,22,0.5);"><div class="stat-ico">🔥</div><div class="stat-num">' + (d.streak || 0) + '</div><div class="stat-label">استریک روزها</div></div>' +
-              '<div class="stat-card" style="border:1px solid rgba(234,179,8,0.5);"><div class="stat-ico">🏆</div><div class="stat-num">' + (d.classRank ? d.classRank + ' از ' + (d.classTotal || "?") : "—") + '</div><div class="stat-label">رتبه من در کلاس</div></div>' +
-              '<div class="stat-card"><div class="stat-ico">📅</div><div class="stat-num">' + (d.attendance.pct) + '%</div><div class="stat-label">حضور در کلاس‌ها</div></div>' +
-            '</div>' +
-            '<div class="section-title">📚 درس‌های من</div>' +
-            '<div class="stat-grid">' + subjHtml + '</div>' +
-            '<div class="card" style="margin-top:12px;">' +
-              '<div class="section-title">📚 آموزش</div>' +
-              '<div class="menu-grid">' +
-                '<button class="menu-item" onclick="activeTab=\'ai\';renderApp()"><span>🤖</span>پرسش و پاسخ AI</button>' +
-                '<button class="menu-item" onclick="activeTab=\'quiz\';renderApp()"><span>📝</span>کوییز هوشمند</button>' +
-                '<button class="menu-item" onclick="activeTab=\'lab\';renderApp()"><span>🧠</span>کارگاه یادگیری</button>' +
-                '<button class="menu-item" onclick="activeTab=\'hw\';renderApp()"><span>📚</span>تکالیف من</button>' +
-                '<button class="menu-item" onclick="goTab(\'exams\')"><span>📝</span>آزمون‌های من</button>' +
-                '<button class="menu-item" onclick="goTab(\'books\')"><span>📚</span>چالش کتاب‌خوانی</button>' +
-              '</div>' +
-              '<div class="section-title">🎯 پیشرفت</div>' +
-              '<div class="menu-grid">' +
-                '<button class="menu-item" onclick="activeTab=\'mission\';renderApp()"><span>🎯</span>ماموریت روز</button>' +
-                '<button class="menu-item" onclick="activeTab=\'report\';renderApp()"><span>📊</span>کارنامه من</button>' +
-                '<button class="menu-item" onclick="activeTab=\'board\';renderApp()"><span>🏆</span>رتبه‌بندی</button>' +
-                '<button class="menu-item" onclick="goTab(\'live\')"><span>🎥</span>کلاس آنلاین</button>' +
-              '</div>' +
-              '<div class="section-title">🎮 سرگرمی و امکانات</div>' +
-              '<div class="menu-grid">' +
-                '<button class="menu-item" onclick="activeTab=\'puzzle\';renderApp()"><span>🧩</span>پازل واژه روز</button>' +
-                '<button class="menu-item" onclick="activeTab=\'shop\';renderApp()"><span>🛒</span>فروشگاه جوایز</button>' +
-                '<button class="menu-item" onclick="activeTab=\'library\';renderApp()"><span>📂</span>کتابخانه</button>' +
-                '<button class="menu-item" onclick="activeTab=\'msg\';renderApp()"><span>💬</span>پیام به معلم</button>' +
-                '<button class="menu-item" onclick="activeTab=\'classchat\';renderApp()"><span>💬</span>گفتگوی کلاس</button>' +
-                '<button class="menu-item" onclick="activeTab=\'history\';renderApp()"><span>📜</span>سوابق من</button>' +
-                '<button class="menu-item" onclick="activeTab=\'announce\';renderApp()"><span>📢</span>اطلاعیه‌ها</button>' +
-                '<button class="menu-item" onclick="activeTab=\'muddy\';renderApp()"><span>🆘</span>مباحث گنگ</button>' +
-                '<button class="menu-item" onclick="activeTab=\'certs\';renderApp()"><span>🏅</span>افتخارات</button>' +
-              '</div>' +
-            '</div>' +
-            (session.role === "student"
-              ? '<div class="card" style="margin-top:12px;">' +
-                  '<div class="section-title">🔑 کدهای اختصاصی من</div>' +
-                  '<div class="muted">کد دانش‌آموزی: <b dir="ltr">' + esc(d.student.studentCode) + '</b> • رمز: <b dir="ltr">' + esc(d.student.pin) + '</b><br/>کد والدین: <b dir="ltr">' + esc(d.student.parentCode) + '</b></div>' +
-                '<div class="muted" style="margin-top:8px;font-size:11.5px;">📲 <b>اتصال تلگرام:</b> در ربات مدرسه، دستور <b dir="ltr">/start</b> را بفرستید و بعد کد <b dir="ltr">' + esc(d.student.studentCode) + '</b> (دانش‌آموز) یا <b dir="ltr">' + esc(d.student.parentCode) + '</b> (والدین) را ارسال کنید تا اعلان‌ها و نتایج به تلگرام شما بیاید.</div>' +
-                '</div>'
-              : "");
+          await renderHomeNew(main, d);
+          return;
         } else if (activeTab === "report") {
           var gradesHtml = (d.grades || []).length
             ? d.grades.map(function (g) {
@@ -658,6 +582,12 @@ const SCHOOL_JS = String.raw`
             : '<tr><td colspan="3" class="muted">هنوز امتیازی ثبت نشده است.</td></tr>';
           main.innerHTML =
             '<button class="btn btn-emerald no-print" style="margin-bottom:10px;" onclick="openReportCard()">📄 کارنامه‌ی قابل چاپ (PDF)</button>' +
+            '<div class="card" style="margin-bottom:10px;"><div class="menu-grid">' +
+              '<button class="menu-item" onclick="goTab(\'certs\')"><span>🏅</span>افتخارات</button>' +
+              '<button class="menu-item" onclick="goTab(\'gallery\')"><span>📸</span>گالری خاطرات</button>' +
+              '<button class="menu-item" onclick="goTab(\'games\')"><span>🎲</span>بازی‌ها</button>' +
+              '<button class="menu-item" onclick="goTab(\'chat\')"><span>💬</span>ارتباط با معلم</button>' +
+            '</div></div>' +
             '<div class="section-title">📝 نمرات</div>' +
             '<div class="card"><table class="table"><thead><tr><th>درس</th><th>عنوان</th><th>نمره</th><th>تاریخ</th></tr></thead><tbody>' + gradesHtml + '</tbody></table></div>' +
             '<div class="section-title">📅 حضور و غیاب</div>' +
@@ -804,6 +734,7 @@ const SCHOOL_JS = String.raw`
         resolveSelClass();
         if (activeTab === "dash" || activeTab === "home") {
           await renderTcDash(main);
+          main.innerHTML = tcQuickHtml() + main.innerHTML;
           return;
         } else if (activeTab === "class") {
           await renderClassCodes(main);
@@ -1759,6 +1690,142 @@ const SCHOOL_JS = String.raw`
         renderMarks();
       };
       apply();
+    }
+
+    // ==================== ⚡ کارت دسترسی سریع معلم/مدیر ====================
+    function tcQuickHtml() {
+      function qc(ico, label, act) {
+        return '<button class="menu-item" onclick="' + act + '"><span>' + ico + '</span>' + label + '</button>';
+      }
+      var isAdminish = session.role === "admin" || session.role === "super";
+      return '<div class="card" style="margin-bottom:10px;">' +
+        '<div class="section-title" style="margin:0 0 6px;">⚡ دسترسی سریع</div>' +
+        '<div class="menu-grid">' +
+          qc("✅", "حضور و غیاب", "goTab('att')") +
+          qc("🤖", "ابزارهای هوشمند", "goTab('ai')") +
+          qc("💬", "پیام اولیا", "goTab('pchat')") +
+          qc("🎲", "بازی‌ها", "goTab('games')") +
+          qc("🕰", "کپسول زمان", "goTab('capsule')") +
+          qc("🖥", "نمایشگر کلاس", "openClassDisplay()") +
+          (isAdminish ? qc("🏫", "مدیریت مدرسه", "goTab('admin')") : qc("🏆", "کوییز تیمی", "goTab('games')")) +
+        '</div>' +
+      '</div>';
+    }
+
+    // ==================== 🏠 خانه‌ی پویا (همه‌ی نقش‌ها) ====================
+    async function renderHomeNew(main, d) {
+      var ch = null, chStar = null;
+      try { var chd = await api("/api/ms/challenge/current"); ch = chd.challenge; chStar = chd.star; } catch (e0) {}
+      var hour = new Date().getHours();
+      var greet = hour < 11 ? "صبح بخیر" : hour < 17 ? "روز بخیر" : hour < 21 ? "عصر بخیر" : "شب بخیر";
+      var HQUOTES = [
+        "هر روز یک قدم کوچک، آخر سال یک راه بزرگ 💛",
+        "یاد گرفتن یعنی هر روز کمی بهتر از دیروز 🌱",
+        "تلاش تو، ستاره‌ی فردای توست ⭐",
+        "کتاب، دوستی است که هیچ‌وقت خسته‌ات نمی‌کند 📚",
+        "دستی که کمک می‌کند قوی‌تر از دستی است که التماس می‌کند ✨",
+        "امروز، بهترین روز برای شروع یک چیز تازه است 🚀"
+      ];
+      var quote = HQUOTES[new Date().getDate() % HQUOTES.length];
+      var dateStr = "";
+      try { dateStr = galMonthLabel(new Date().toISOString().slice(0, 10)) + " " + gd(new Date().getDate()); } catch (e1) {}
+      var name = esc((d.student && d.student.name) || session.name || "");
+      var schoolName = esc((d.school && d.school.name) || "");
+      var classLabel = esc((d.class && d.class.label) || "");
+      var pts = Number((d.points && d.points.total) || 0);
+      var streak = Number(d.streak || 0);
+      var rank = Number(d.classRank || 0);
+      var total = Number(d.classTotal || 0);
+      var lvl = pts >= 1000 ? { i: "👑", t: "اسطوره", n: 5, nx: 0 } : pts >= 600 ? { i: "🌟", t: "ستاره", n: 4, nx: 1000 } : pts >= 300 ? { i: "🚀", t: "حرفه‌ای", n: 3, nx: 600 } : pts >= 100 ? { i: "🌱", t: "رو به رشد", n: 2, nx: 300 } : { i: "🐣", t: "تازه‌وارد", n: 1, nx: 100 };
+      var lvlPct = lvl.nx > pts ? Math.max(4, Math.round(((pts % (lvl.nx === 1000 ? 600 : lvl.nx === 600 ? 300 : lvl.nx === 300 ? 100 : 100)) / (lvl.nx === 1000 ? 400 : lvl.nx === 600 ? 300 : lvl.nx === 300 ? 200 : 100)) * 100)) : 100;
+      var badges = [];
+      if (pts >= 50) badges.push("🏅 ۵۰ امتیازی");
+      if (streak >= 3) badges.push("🔥 استریک ۳ روزه");
+      if (streak >= 7) badges.push("💪 یک هفته‌ی طلایی");
+      if (pts >= 300) badges.push("⭐ ۳۰۰ امتیازی");
+      if (rank === 1) badges.push("🥇 نفر اول کلاس");
+      if (badges.length > 4) badges = badges.slice(0, 4);
+      var anns = (d.announcements || []).slice(0, 2);
+      var liveBanner = session.role === "student" ? renderLiveBannerHtml(d.live) : "";
+      var subjHtml = (d.subjects || []).length
+        ? d.subjects.map(function (sx) {
+            return '<div class="stat-card" style="cursor:pointer;" onclick="goTab(\'ai\')"><div class="stat-ico">📚</div><div class="stat-num" style="font-size:13px;">' + esc(sx.subject) + '</div><div class="stat-label">👨‍🏫 ' + esc(sx.teacherName) + '</div></div>';
+          }).join("")
+        : "";
+      function fcard(ico, label, act) {
+        return '<button class="menu-item" onclick="' + act + '"><span>' + ico + '</span>' + label + '</button>';
+      }
+      main.innerHTML =
+        liveBanner +
+        '<div class="hero" style="padding:20px 16px;position:relative;overflow:hidden;">' +
+          '<div style="position:absolute;top:-26px;left:-18px;width:92px;height:92px;border-radius:50%;background:rgba(255,255,255,0.14);"></div>' +
+          '<div style="position:absolute;bottom:-32px;right:-14px;width:110px;height:110px;border-radius:50%;background:rgba(255,255,255,0.10);"></div>' +
+          '<div class="hero-icon">🎓</div>' +
+          '<h1 style="margin:6px 0 2px;">' + greet + '، ' + name + ' جان! 👋</h1>' +
+          '<p style="margin:2px 0;">🏫 ' + schoolName + ' • کلاس ' + classLabel + ' • 📅 ' + esc(dateStr) + '</p>' +
+          '<div style="margin-top:8px;background:rgba(255,255,255,0.16);border-radius:12px;padding:8px 12px;font-size:12px;line-height:2;">💬 ' + quote + '</div>' +
+        '</div>' +
+        '<div class="stat-grid" style="margin-top:10px;">' +
+          '<div class="stat-card" style="border:1px solid rgba(245,158,11,0.45);"><div class="stat-ico">⭐</div><div class="stat-num">' + gd(pts) + '</div><div class="stat-label">امتیاز من</div></div>' +
+          '<div class="stat-card" style="border:1px solid rgba(249,115,22,0.5);"><div class="stat-ico">🔥</div><div class="stat-num">' + gd(streak) + '</div><div class="stat-label">استریک روزها</div></div>' +
+          '<div class="stat-card" style="border:1px solid rgba(234,179,8,0.5);"><div class="stat-ico">🏆</div><div class="stat-num">' + (rank ? gd(rank) + " از " + gd(total) : "—") + '</div><div class="stat-label">رتبه من</div></div>' +
+          '<div class="stat-card" style="cursor:pointer;" onclick="goTab(\'pass\')"><div class="stat-ico">' + lvl.i + '</div><div class="stat-num" style="font-size:14px;">سطح ' + gd(lvl.n) + '</div><div class="stat-label">' + lvl.t + '</div></div>' +
+        '</div>' +
+        '<div class="card" style="margin-top:10px;padding:12px 14px;">' +
+          '<div style="display:flex;justify-content:space-between;font-size:11px;color:#6b7280;"><span>' + lvl.i + ' سطح ' + gd(lvl.n) + ' — ' + lvl.t + '</span><span>' + (lvl.nx > pts ? gd(lvl.nx - pts) + " امتیاز تا سطح بعد" : "بالاترین سطح! 👑") + '</span></div>' +
+          '<div style="height:8px;background:#e5e7eb;border-radius:99px;margin-top:6px;overflow:hidden;"><div style="height:100%;width:' + lvlPct + '%;background:linear-gradient(90deg,#8b5cf6,#6366f1);border-radius:99px;"></div></div>' +
+          (badges.length ? '<div style="margin-top:8px;display:flex;gap:5px;flex-wrap:wrap;">' + badges.map(function (b) { return '<span style="background:#f5f3ff;color:#6d28d9;font-size:10px;border-radius:99px;padding:3px 9px;">' + b + '</span>'; }).join("") + '</div>' : '') +
+        '</div>' +
+        (ch ? '<div class="card" style="margin-top:10px;background:linear-gradient(135deg,#fef3c7,#fde68a);border:1.5px solid #f59e0b;cursor:pointer;" onclick="goTab(\'games\')">' +
+          '<b>🏆 چالش عکس این هفته: «' + esc(ch.theme) + '»</b><div class="muted" style="font-size:11px;margin-top:3px;">عکست را در گالری بگذار و ⭐ بگیر!' + (chStar ? ' — ⭐ آخرین برگزیده: ' + esc(chStar.title || "") : '') + '</div></div>' : '') +
+        (anns.length ? '<div class="card" style="margin-top:10px;"><b>📢 اطلاعیه‌های تازه</b>' + anns.map(function (a) {
+          return '<div style="margin-top:7px;font-size:11.5px;line-height:2;background:#f9fafb;border-radius:10px;padding:7px 10px;"><b>' + esc(a.title) + '</b> <span class="muted" style="font-size:9.5px;">(' + esc(a.date) + ')</span><div class="muted" style="font-size:10.5px;">' + esc(String(a.body || "").slice(0, 90)) + '</div></div>';
+        }).join("") + '<button class="btn btn-sm" style="margin-top:8px;" onclick="goTab(\'announce\')">همه‌ی اطلاعیه‌ها ›</button></div>' : '') +
+        (subjHtml ? '<div class="section-title">📚 درس‌های من</div><div class="stat-grid">' + subjHtml + '</div>' : '') +
+        '<div class="card" style="margin-top:12px;">' +
+          '<div class="section-title">⚡ دسترسی سریع</div>' +
+          '<div class="section-title" style="font-size:12px;margin-top:6px;">📚 یادگیری</div>' +
+          '<div class="menu-grid">' +
+            fcard("🤖", "پرسش و پاسخ AI", "goTab('ai')") +
+            fcard("📝", "کوییز هوشمند", "goTab('quiz')") +
+            fcard("🧠", "کارگاه یادگیری", "goTab('lab')") +
+            fcard("🎯", "ماموریت روز", "goTab('mission')") +
+            fcard("📚", "تکالیف من", "goTab('hw')") +
+            fcard("📝", "آزمون‌های من", "goTab('exams')") +
+            fcard("📚", "چالش کتاب‌خوانی", "goTab('books')") +
+            fcard("📂", "کتابخانه", "goTab('library')") +
+          '</div>' +
+          '<div class="section-title" style="font-size:12px;margin-top:10px;">🎮 سرگرمی و خاطرات</div>' +
+          '<div class="menu-grid">' +
+            fcard("🎲", "بازی‌ها", "goTab('games')") +
+            fcard("🕰", "کپسول زمان", "goTab('capsule')") +
+            fcard("📸", "گالری خاطرات", "goTab('gallery')") +
+            fcard("🧩", "پازل واژه روز", "goTab('puzzle')") +
+            fcard("🛒", "فروشگاه جوایز", "goTab('shop')") +
+          '</div>' +
+          '<div class="section-title" style="font-size:12px;margin-top:10px;">📊 پیشرفت من</div>' +
+          '<div class="menu-grid">' +
+            fcard("📄", "کارنامه PDF", "openReportCard()") +
+            fcard("🏆", "رتبه‌بندی کلاس", "goTab('board')") +
+            fcard("📜", "سوابق من", "goTab('history')") +
+            fcard("🏅", "افتخارات", "goTab('certs')") +
+            fcard("🎥", "کلاس آنلاین", "goTab('live')") +
+          '</div>' +
+          '<div class="section-title" style="font-size:12px;margin-top:10px;">💬 ارتباطات</div>' +
+          '<div class="menu-grid">' +
+            fcard("💬", "پیام به معلم", "goTab('msg')") +
+            fcard("💬", "گفتگوی کلاس", "goTab('classchat')") +
+            fcard("📢", "اطلاعیه‌ها", "goTab('announce')") +
+            fcard("🆘", "مباحث گنگ", "goTab('muddy')") +
+          '</div>' +
+        '</div>' +
+        (session.role === "student" && d.student
+          ? '<div class="card" style="margin-top:12px;">' +
+              '<div class="section-title">🔑 کدهای اختصاصی من</div>' +
+              '<div class="muted">کد دانش‌آموزی: <b dir="ltr">' + esc(d.student.studentCode) + '</b> • رمز: <b dir="ltr">' + esc(d.student.pin) + '</b><br/>کد والدین: <b dir="ltr">' + esc(d.student.parentCode) + '</b></div>' +
+              '<div class="muted" style="margin-top:8px;font-size:11.5px;">📲 <b>اتصال تلگرام:</b> در ربات مدرسه، دستور <b dir="ltr">/start</b> را بفرستید و بعد کد <b dir="ltr">' + esc(d.student.studentCode) + '</b> (دانش‌آموز) یا <b dir="ltr">' + esc(d.student.parentCode) + '</b> (والدین) را ارسال کنید تا اعلان‌ها و نتایج به تلگرام شما بیاید.</div>' +
+            '</div>'
+          : "");
     }
 
     // ==================== 🎲 بازی‌های سرگرمی آموزشی + 🖥 نمایشگر کلاس ====================

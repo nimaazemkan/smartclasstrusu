@@ -1124,6 +1124,46 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
     }
 
     const cb = update?.callback_query;
+    // ===== 🎡 گردونه‌ی شانس + 🎉 باز کردن کپسول (callback های بومی) =====
+    if (cb && (String(cb.data || "") === "ms:wheel" || String(cb.data || "") === "ms:capopen")) {
+      const cbFromX = String(cb.from?.id || "");
+      const cbChatX = cb.message?.chat?.id || cbFromX;
+      const whoX = await msGalResolve(db, cbFromX);
+      const tokenX = whoX ? await msBotToken(db, deps, whoX.schoolId) : String(deps.defaultBotToken || "");
+      if (!whoX) {
+        await msTgAnswerCallback(tokenX, cb.id, "اول حساب‌تان را با /start وصل کنید");
+        return true;
+      }
+      if (String(cb.data) === "ms:wheel") {
+        const keyW = "ms_tgw_" + cbFromX;
+        const spun: any = await db.prepare("SELECT COUNT(*) n FROM ms_game_scores WHERE school_id = ? AND game = 'wheel' AND player_name = ? AND created_at >= ?").bind(whoX.schoolId, whoX.name, todayStr()).first();
+        const already = await botStateGet(db, keyW);
+        if (already || Number((spun && spun.n) || 0) > 0) {
+          await msTgAnswerCallback(tokenX, cb.id, "امروز را قبلاً چرخانده‌ای! فردا دوباره بیا 🎡");
+          return true;
+        }
+        const prizesW: Array<[number, string]> = [[5, "⭐ امتیاز +۵"], [10, "🌟 امتیاز +۱۰"], [15, "💫 امتیاز +۱۵"], [20, "🎁 امتیاز +۲۰"], [25, "🍀 امتیاز +۲۵"], [30, "🎀 امتیاز +۳۰"], [50, "🏆 جایزه بزرگ +۵۰"], [8, "🌈 شانس +۸"]];
+        const pickW = prizesW[Math.floor(Math.random() * prizesW.length)];
+        await db
+          .prepare("INSERT INTO ms_game_scores (school_id, class_id, student_id, player_name, player_role, game, score, detail, created_at) VALUES (?, 0, 0, ?, ?, 'wheel', ?, ?, ?)")
+          .bind(whoX.schoolId, whoX.name, whoX.role, pickW[0], pickW[1] + " (تلگرام)", nowIso())
+          .run();
+        await botStateSet(db, keyW, 1);
+        await msTgAnswerCallback(tokenX, cb.id, "");
+        await msTgSend(tokenX, String(cbChatX), "🎉 تبریک! " + pickW[1] + " — فردا دوباره بیا 🎡");
+        return true;
+      }
+      if (whoX.role !== "teacher" && whoX.role !== "admin" && whoX.role !== "super") {
+        await msTgAnswerCallback(tokenX, cb.id, "فقط معلم/مدیر می‌تواند باز کند");
+        return true;
+      }
+      await db.prepare("UPDATE ms_capsules SET opened = 1 WHERE school_id = ? AND opened = 0").bind(whoX.schoolId).run();
+      const rowsC = ((await db.prepare("SELECT author_name, text FROM ms_capsules WHERE school_id = ? AND opened = 1 ORDER BY id DESC LIMIT 20").bind(whoX.schoolId).all()).results || []) as any[];
+      await msTgAnswerCallback(tokenX, cb.id, "");
+      await msTgSend(tokenX, String(cbChatX), "🎉 کپسول‌ها باز شد!\n\n" + (rowsC.length ? rowsC.map((r: any) => "💌 " + String(r.author_name) + ": " + String(r.text).slice(0, 300)).join("\n\n") : "هنوز نامه‌ای نیست 🌱"));
+      return true;
+    }
+
     // ===== 📸 گالری خاطرات در تلگرام (نمایش گروهی ۴تایی، آپلود، تگ — فقط با درخواست کاربر) =====
     if (cb && String(cb.data || "").startsWith("ms:gal")) {
       const cdG = String(cb.data || "");
@@ -1488,6 +1528,164 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
       }
     }
 
+    // ===== 🎲 منوهای گروه‌بندی + بازی‌های بومی تلگرام (پیش از تفکیک تکالیف — هرگز تکلیف نمی‌شوند) =====
+    if (text && !text.startsWith("/")) {
+      const tgStrip = (x: string): string => String(x || "").replace(/[^\u0600-\u06FF0-9A-Za-z]+/g, "");
+      const tKey = tgStrip(text);
+      const tgTok = String(deps.defaultBotToken || "");
+
+      // --- حالت نامه‌ی کپسول زمان ---
+      const capSt = await botStateGet(db, "capw_" + String(fromId));
+      if (capSt && capSt.letter !== undefined) {
+        const letter = String(text || "").trim().slice(0, 2000);
+        if (letter.length < 5) {
+          await msTgSend(tgTok, chatId, "نامه‌ی کوتاهی است؛ کمی بیشتر بنویس ✍️ (حداقل ۵ حرف)");
+          return true;
+        }
+        const nowD2 = new Date();
+        let yEnd = new Date(nowD2.getFullYear(), 5, 21).toISOString();
+        if (String(yEnd) < nowIso()) yEnd = new Date(nowD2.getFullYear() + 1, 5, 21).toISOString();
+        await db
+          .prepare("INSERT INTO ms_capsules (school_id, class_id, student_id, author_name, text, created_at, open_at, opened) VALUES (?, ?, ?, ?, ?, ?, ?, 0)")
+          .bind(Number(capSt.schoolId || 0), Number(capSt.classId || 0), Number(capSt.studentId || 0), String(capSt.name || ""), letter, nowIso(), yEnd)
+          .run();
+        await botStateClear(db, "capw_" + String(fromId));
+        await msTgSend(tgTok, chatId, "🔒 نامه‌ات در کپسول زمان قفل شد!\nدر جشن پایان سال باز می‌شود 💛 (تا " + String(yEnd).split("T")[0] + ")");
+        return true;
+      }
+
+      // --- حالت بازی حدس کلمه ---
+      const wgSt = await botStateGet(db, "wgame_" + String(fromId));
+      if (wgSt && wgSt.word) {
+        if (tgStrip(text) === "انصراف") {
+          await botStateClear(db, "wgame_" + String(fromId));
+          await msTgSend(tgTok, chatId, "بازی لغو شد 👌");
+          return true;
+        }
+        const guess = tgStrip(text).slice(0, 5);
+        if (guess.length !== 5) {
+          await msTgSend(tgTok, chatId, "کلمه باید ۵ حرف باشد ✍️ دوباره بنویس (یا «انصراف»)");
+          return true;
+        }
+        const ansW = String(wgSt.word || "");
+        const triesW: string[] = Array.isArray(wgSt.tries) ? wgSt.tries : [];
+        const fbArr = [0, 0, 0, 0, 0];
+        const usedW = [0, 0, 0, 0, 0];
+        for (let i = 0; i < 5; i++) if (guess[i] === ansW[i]) { fbArr[i] = 2; usedW[i] = 1; }
+        for (let i = 0; i < 5; i++) {
+          if (fbArr[i] === 2) continue;
+          for (let j = 0; j < 5; j++) if (!usedW[j] && guess[i] === ansW[j]) { fbArr[i] = 1; usedW[j] = 1; break; }
+        }
+        const squares = fbArr.map((f) => (f === 2 ? "🟩" : f === 1 ? "🟨" : "⬜")).join("");
+        triesW.push(guess);
+        const wonW = guess === ansW;
+        const doneW = wonW || triesW.length >= 6;
+        if (doneW) {
+          const scW = wonW ? 60 + (7 - triesW.length) * 10 : 10;
+          await db
+            .prepare("INSERT INTO ms_game_scores (school_id, class_id, student_id, player_name, player_role, game, score, detail, created_at) VALUES (?, 0, 0, ?, ?, 'word', ?, ?, ?)")
+            .bind(Number(wgSt.schoolId || 0), String(wgSt.name || ""), String(wgSt.role || "student"), scW, (wonW ? "برد" : "باخت") + " تلگرام در " + triesW.length + " تلاش", nowIso())
+            .run();
+          await botStateClear(db, "wgame_" + String(fromId));
+          await msTgSend(tgTok, chatId, squares + "\n" + (wonW ? "🎉 آفرین! درست حدس زدی — " + scW + " امتیاز بازی گرفتی" : "کلمه «" + ansW + "» بود 💪 — ۱۰ امتیاز بازی گرفتی"));
+          return true;
+        }
+        await botStateSet(db, "wgame_" + String(fromId), Object.assign({}, wgSt, { tries: triesW }));
+        await msTgSend(tgTok, chatId, squares + "\n⏳ " + (6 - triesW.length) + " تلاش مانده — دوباره حدس بزن!");
+        return true;
+      }
+
+      // --- زیرمنوهای گروه‌بندی ---
+      const SUBK: Record<string, string[][]> = {
+        "یادگیری": [[["❓ پرسش و پاسخ", "qa"], ["🧠 کارگاه یادگیری", "lab"]], [["🎯 ماموریت روز", "mission"], ["🎮 رقابت و جوایز", "comp"]], [["🤖 کوییز AI", "quizai"], ["📄 کوییز از PDF/متن", "quizpdf"]]],
+        "سرگرمی": [[["🎡 گردونه شانس", "wheelgo"], ["🎯 حدس کلمه", "wordgo"]], [["🕰 کپسول زمان", "capgo"], ["🧩 همه‌ی بازی‌ها در اپ", "appfull"]]],
+        "خاطرات": [[["📸 گالری", "gallerygo"], ["🗓 تایم‌لاین سال", "timego"]], [["🏆 چالش هفته", "chgo"], ["🖼 اپ کامل", "appfull"]]],
+        "وضعیتمن": [[["🌟 امتیاز من", "mypts"], ["🏆 رتبه من", "myrank"]], [["📅 تاریخچه من", "myhist"], ["🏅 نشان‌های من", "mybadges"]], [["🔥 استریک من", "mystreak"], ["📈 نمودار من", "mychart"]], [["🏅 سطح من", "mylevel"], ["🎂 تولد من", "mybday"]], [["📄 کارنامه من", "mycard"], ["🖥 پنل من", "mypanel"]]],
+        "مدیریتکلاس": [[["📋 لیست", "list"], ["🏆 رتبه‌بندی", "rankall"]], [["📋 غایبین", "absent"], ["⏰ ددلاین‌ها", "deadlines"]], [["📊 اکسل", "excel"], ["📈 نمودار", "chart"]], [["🎁 برنده", "winner"], ["🔥 استریک‌ها", "streaks"]], [["🎂 تولدها", "bdays"], ["📊 گزارش هفتگی", "weekly"]]],
+        "آموزش": [[["❓ پرسش و پاسخ", "qa"], ["👨‍🏫 ابزارهای هوشمند کلاس", "tools"]], [["🎲 کوییز", "quiz"], ["🤖 کوییز AI", "quizai"]], [["📝 کوییز چندتایی", "quizmulti"], ["📄 کوییز از PDF/متن", "quizpdf"]]],
+        "کلاسوسرگرمی": [[["📸 گالری", "gallerygo"], ["🕰 کپسول زمان", "capgo"]], [["🎡 گردونه شانس", "wheelgo"], ["🎯 حدس کلمه", "wordgo"]], [["🗓 تایم‌لاین سال", "timego"], ["🏆 چالش هفته", "chgo"]], [["🖥 نمایشگر کلاس در اپ", "appfull"]]],
+        "اطلاعیهها": [[["📣 ارسال همگانی", "broadcast"], ["💡 انگیزشی", "motivate"]], [["🎰 قرعه‌کشی", "raffle"], ["♻️ ریست", "reset"]], [["🏫 پنل مدیر", "adminpanel"]]],
+        "همهامکانات": [[["🌐 اپ کامل (همه‌ی امکانات)", "appfull"], ["🎥 کلاس آنلاین", "livego"]], [["👨‍🏫 منوی معلم", "teachermenu"], ["📖 راهنما", "help"]]],
+      };
+      if (SUBK[tKey]) {
+        const whoS = await msGalResolve(db, fromId);
+        if (!whoS) {
+          await msTgSend(tgTok, chatId, "برای استفاده از منو، اول حساب‌تان را با /start به مدرسه وصل کنید 🌱");
+          return true;
+        }
+        const tokenS = await msBotToken(db, deps, whoS.schoolId);
+        const rowsS = SUBK[tKey].map((row) => row.map((it) => ({ text: it[0], callback_data: "ms:m:" + it[1] })));
+        await msTgSend(tokenS, chatId, "👇 یکی را انتخاب کن:", rowsS);
+        return true;
+      }
+
+      // --- جریان‌های جدید بومی ---
+      const whoN = await msGalResolve(db, fromId);
+      if (whoN) {
+        const tokenN = await msBotToken(db, deps, whoN.schoolId);
+        if (tKey === "کپسولزمان") {
+          if (whoN.role === "student") {
+            const stu: any = await db.prepare("SELECT id, class_id FROM ms_students WHERE tg_id = ? AND school_id = ? ORDER BY id DESC LIMIT 1").bind(String(fromId), whoN.schoolId).first();
+            await botStateSet(db, "capw_" + String(fromId), { schoolId: whoN.schoolId, classId: Number((stu && stu.class_id) || 0), studentId: Number((stu && stu.id) || 0), name: whoN.name, letter: "" });
+            await msTgSend(tokenN, chatId, "🕰 کپسول زمان — نامه‌ای به خودت در پایان سال 💛\nهر چه دلت می‌خواهد بنویس؛ قفل می‌شود تا جشن پایان سال 🔒\n✍️ حالا نامه‌ات را بنویس:");
+          } else {
+            const cR: any = await db.prepare("SELECT COUNT(*) t, SUM(CASE WHEN opened = 0 THEN 1 ELSE 0 END) sealed FROM ms_capsules WHERE school_id = ?").bind(whoN.schoolId).first();
+            await msTgSend(tokenN, chatId, "🕰 کپسول‌های زمان: " + Number((cR && cR.t) || 0) + " نامه — " + Number((cR && cR.sealed) || 0) + " تا باز شدن 🔒", [[{ text: "🎉 باز کردن همه (جشن پایان سال)", callback_data: "ms:capopen" }]]);
+          }
+          return true;
+        }
+        if (tKey === "گردونهشانس") {
+          await msTgSend(tokenN, chatId, "🎡 گردونه‌ی شانس — امروز یک بار بچرخان!", [[{ text: "🎯 بچرخان!", callback_data: "ms:wheel" }]]);
+          return true;
+        }
+        if (tKey === "حدسکلمه") {
+          const TW = [["باران", "از آسمان می‌بارد", "🌧"], ["پرواز", "کار پرندگان", "🕊"], ["آسمان", "بالای سر ماست", "☁️"], ["کبوتر", "پرنده‌ی شهر", "🐦"], ["گلدان", "خانه‌ی گل", "🌷"], ["شاداب", "پر از شور زندگی", "😊"], ["نوروز", "جشن اول سال", "🎉"], ["شکوفه", "گل درخت بهار", "🌸"], ["گنجشک", "پرنده‌ی کوچولو", "🐦"], ["قناری", "پرنده‌ی زرد آوازخوان", "🐤"], ["سنجاب", "حیوان بامزه‌ی جنگل", "🐿"], ["زرافه", "گردن دراز آفریقا", "🦒"], ["خرگوش", "گوش‌دراز سبزی‌خوار", "🐰"], ["روباه", "حیوان موذی قصه‌ها", "🦊"], ["دفتر", "همراه هر دانش‌آموز", "📓"], ["ماشین", "وسیله‌ی نقلیه", "🚗"]];
+          const wi2 = Math.floor(Date.now() / 86400000) % TW.length;
+          await botStateSet(db, "wgame_" + String(fromId), { word: TW[wi2][0], tries: [], schoolId: whoN.schoolId, name: whoN.name, role: whoN.role });
+          await msTgSend(tokenN, chatId, "🎯 حدس کلمه‌ی امروز\nراهنمایی: " + TW[wi2][2] + " " + TW[wi2][1] + "\nیک کلمه‌ی ۵ حرفی بنویس ✍️ (۶ تلاش داری — برای لغو: «انصراف»)");
+          return true;
+        }
+        if (tKey === "کارنامهمن") {
+          const stu2: any = await db.prepare("SELECT id, class_id, name FROM ms_students WHERE (tg_id = ? OR parent_tg_id = ?) AND school_id = ? ORDER BY id DESC LIMIT 1").bind(String(fromId), String(fromId), whoN.schoolId).first();
+          if (!stu2) { await msTgSend(tokenN, chatId, "اول حساب‌تان را با /start وصل کنید 🌱"); return true; }
+          const gR = ((await db.prepare("SELECT subject, AVG(score) av FROM ms_grades WHERE school_id = ? AND student_id = ? GROUP BY subject").bind(whoN.schoolId, stu2.id).all()).results || []) as any[];
+          const pR: any = await db.prepare("SELECT COALESCE(SUM(delta),0) t FROM ms_points WHERE school_id = ? AND student_id = ?").bind(whoN.schoolId, stu2.id).first();
+          const aR: any = await db.prepare("SELECT SUM(CASE WHEN status='present' THEN 1 ELSE 0 END) p, COUNT(*) t FROM ms_attendance WHERE school_id = ? AND student_id = ?").bind(whoN.schoolId, stu2.id).first();
+          const rankR: any = await db.prepare("SELECT COUNT(*)+1 r FROM (SELECT student_id, SUM(delta) s FROM ms_points WHERE school_id = ? AND class_id = ? GROUP BY student_id) WHERE s > (SELECT COALESCE(SUM(delta),0) FROM ms_points WHERE school_id = ? AND student_id = ?)").bind(whoN.schoolId, Number(stu2.class_id || 0), whoN.schoolId, stu2.id).first();
+          const subjLine = gR.length ? gR.map((g: any) => "📚 " + String(g.subject) + ": " + Number(g.av || 0).toFixed(1)).join("\n") : "هنوز نمره‌ای ثبت نشده";
+          await msTgSend(tokenN, chatId, "📄 کارنامه‌ی " + String(stu2.name || "") + "\n⭐ امتیاز رفتاری: " + Number((pR && pR.t) || 0) + "\n🏆 رتبه در کلاس: " + Number((rankR && rankR.r) || "?") + "\n📅 حضور: " + Number((aR && aR.p) || 0) + " از " + Number((aR && aR.t) || 0) + "\n" + subjLine + "\n\n🖨 نسخه‌ی کامل و قابل چاپ (PDF) در اپ:", [[{ text: "🌐 باز کردن اپ", url: "https://smartclass.nimaazemkan.workers.dev/school" }]]);
+          return true;
+        }
+        if (tKey === "تایملاینسال") {
+          const gM = ((await db.prepare("SELECT substr(created_at,1,7) m, COUNT(*) c FROM ms_gallery WHERE school_id = ? GROUP BY m ORDER BY m DESC LIMIT 8").bind(whoN.schoolId).all()).results || []) as any[];
+          const cM = ((await db.prepare("SELECT substr(created_at,1,7) m, COUNT(*) c FROM ms_certificates WHERE school_id = ? GROUP BY m ORDER BY m DESC LIMIT 8").bind(whoN.schoolId).all()).results || []) as any[];
+          const mMap: any = {};
+          for (const r of gM) mMap[String(r.m)] = { g: Number(r.c || 0), c: 0 };
+          for (const r of cM) { if (!mMap[String(r.m)]) mMap[String(r.m)] = { g: 0, c: 0 }; mMap[String(r.m)].c = Number(r.c || 0); }
+          const lines = Object.keys(mMap).sort().reverse().map((k) => "📅 " + k + " — 📸 " + mMap[k].g + " عکس • 🏅 " + mMap[k].c + " گواهی");
+          await msTgSend(tokenN, chatId, "🗓 تایم‌لاین سال تحصیلی\n" + (lines.length ? lines.join("\n") : "هنوز خاطره‌ای ثبت نشده 🌱") + "\n\n📸 جزئیات در گالری اپ:", [[{ text: "🌐 گالری در اپ", url: "https://smartclass.nimaazemkan.workers.dev/school" }]]);
+          return true;
+        }
+        if (tKey === "چالشهفته") {
+          const cH: any = await db.prepare("SELECT theme, week_start FROM ms_challenges WHERE school_id = ? ORDER BY id DESC LIMIT 1").bind(whoN.schoolId).first();
+          const sH: any = await db.prepare("SELECT thumb_b64, title FROM ms_gallery WHERE school_id = ? AND starred = 1 ORDER BY id DESC LIMIT 1").bind(whoN.schoolId).first();
+          if (!cH && !sH) { await msTgSend(tokenN, chatId, "هنوز چالشی تعیین نشده 🌱"); return true; }
+          if (sH && sH.thumb_b64) {
+            await msTgSendPhoto(tokenN, chatId, String(sH.thumb_b64), (cH ? "🏆 چالش این هفته: «" + String(cH.theme) + "»\n" : "") + "⭐ عکس برگزیده‌ی هفته: " + String(sH.title || ""));
+          } else {
+            await msTgSend(tokenN, chatId, "🏆 چالش این هفته: «" + String(cH ? cH.theme : "") + "»\nعکست را در گالری اپ بگذار 📸", [[{ text: "🌐 گالری در اپ", url: "https://smartclass.nimaazemkan.workers.dev/school" }]]);
+          }
+          return true;
+        }
+        if (tKey === "اپکامل" || tKey === "کلاسآنلاین") {
+          await msTgSend(tokenN, chatId, tKey === "اپکامل"
+            ? "🌐 اپ کامل مدرسه — همه‌ی امکانات (بازی‌ها، گالری، کارنامه PDF، نمایشگر کلاس و...) در یک‌جا:"
+            : "🎥 کلاس آنلاین — برای ورود به کلاس، دکمه‌ی زیر را بزن:", [[{ text: "🚀 باز کردن اپ مدرسه", url: "https://smartclass.nimaazemkan.workers.dev/school" }]]);
+          return true;
+        }
+      }
+    }
+
     // ===== پاسخ معلم به پیام دانش‌آموز/والدین (دوطرفه) =====
     if (msg.reply_to_message?.message_id && text && !text.startsWith("/")) {
       const map: any = await db
@@ -1549,7 +1747,7 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
     const vidObj = msg.video || (msg.document && String(msg.document.mime_type || "").startsWith("video/") ? msg.document : null);
     const audioObj = (msg as any).voice || (msg as any).audio || null;
     const msStripMenu = (x: string): string => String(x || "").replace(/[^\u0600-\u06FF0-9A-Za-z]+/g, "");
-    const msMenuSet = new Set(["پرسش و پاسخ", "رقابت و جوایز", "کارگاه یادگیری", "امتیاز من", "رتبه من", "ارسال تکلیف", "تاریخچه من", "نشانهای من", "استریک من", "نمودار من", "تولد من", "سطح من", "پنل من", "راهنما", "ماموریت روز", "ابزارهای هوشمند کلاس", "لیست", "رتبهبندی", "تکالیف", "غایبین", "ددلاینها", "اکسل", "نمودار", "برنده", "استریکها", "تولدها", "گزارش هفتگی", "کوییز", "کوییزAI", "کوییز چندتایی", "کوییز از PDFمتن", "قرعهکشی", "ارسال همگانی", "انگیزشی", "ریست", "شروع", "کمک", "تکلیف جدید", "کارنامه", "پروفایل", "سطرحم", "دعوت", "گالری"].map((x) => msStripMenu(x)));
+    const msMenuSet = new Set(["پرسش و پاسخ", "رقابت و جوایز", "کارگاه یادگیری", "امتیاز من", "رتبه من", "ارسال تکلیف", "تاریخچه من", "نشانهای من", "استریک من", "نمودار من", "تولد من", "سطح من", "پنل من", "راهنما", "ماموریت روز", "ابزارهای هوشمند کلاس", "لیست", "رتبهبندی", "تکالیف", "غایبین", "ددلاینها", "اکسل", "نمودار", "برنده", "استریکها", "تولدها", "گزارش هفتگی", "کوییز", "کوییزAI", "کوییز چندتایی", "کوییز از PDFمتن", "قرعهکشی", "ارسال همگانی", "انگیزشی", "ریست", "شروع", "کمک", "تکلیف جدید", "کارنامه", "پروفایل", "سطرحم", "دعوت", "گالری", "یادگیری", "سرگرمی", "خاطرات", "وضعیت من", "مدیریت کلاس", "آموزش", "کلاس و سرگرمی", "اطلاعیه‌ها", "همه امکانات", "کپسول زمان", "گردونه شانس", "حدس کلمه", "کارنامه من", "تایم‌لاین سال", "چالش هفته", "اپ کامل", "کلاس آنلاین"].map((x) => msStripMenu(x)));
     const isMenuText = Boolean(text && (text.trim().startsWith("/") || msMenuSet.has(msStripMenu(text)) || msStripMenu(text).length < 2));
     // گفت‌وگوی معمولی (سلام و احوالپرسی) هرگز تکلیف نیست — طبق الزام «casual chat not homework»
     const msCasualSet = new Set(["سلام", "سلام علیک", "سلام علیکم", "علیک سلام", "خوبی", "خوبم", "مرسی", "ممنون", "متشکرم", "خداحافظ", "بای", "شب بخیر", "صبح بخیر", "عصر بخیر", "احوال", "احوالت", "چطوری", "چخبر", "خسته نباشید", "زنده باشی", "موفق باشی", "خیلی خوب", "عالی"].map((x) => msStripMenu(x)));

@@ -11409,7 +11409,7 @@ async function handleAppRequest(
 
   if (path === "/school" || path === "/school/") {
     return new Response(buildSchoolHtml(), {
-      headers: { "Content-Type": "text/html; charset=utf-8" },
+      headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-cache, must-revalidate" },
     });
   }
   if (path === "/manifest.json") {

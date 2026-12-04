@@ -564,6 +564,7 @@ const SCHOOL_JS = String.raw`
           await renderHomeNew(main, d);
           return;
         } else if (activeTab === "report") {
+          var todayTop = await todayCardHtml();
           var gradesHtml = (d.grades || []).length
             ? d.grades.map(function (g) {
                 return '<tr><td>' + esc(g.subject) + '</td><td>' + esc(g.title) + '</td><td><b>' + g.score + '</b></td><td class="muted">' + esc(g.date) + '</td></tr>';
@@ -580,7 +581,7 @@ const SCHOOL_JS = String.raw`
                 return '<tr><td>' + (p.delta > 0 ? "➕" : "➖") + " " + Math.abs(p.delta) + '</td><td>' + esc(p.reason || "—") + '</td><td class="muted">' + esc(p.date) + '</td></tr>';
               }).join("")
             : '<tr><td colspan="3" class="muted">هنوز امتیازی ثبت نشده است.</td></tr>';
-          main.innerHTML =
+          main.innerHTML = todayTop +
             '<button class="btn btn-emerald no-print" style="margin-bottom:10px;" onclick="openReportCard()">📄 کارنامه‌ی قابل چاپ (PDF)</button>' +
             '<div class="card" style="margin-bottom:10px;"><div class="menu-grid">' +
               '<button class="menu-item" onclick="goTab(\'certs\')"><span>🏅</span>افتخارات</button>' +
@@ -734,7 +735,7 @@ const SCHOOL_JS = String.raw`
         resolveSelClass();
         if (activeTab === "dash" || activeTab === "home") {
           await renderTcDash(main);
-          main.innerHTML = tcQuickHtml() + main.innerHTML;
+          main.innerHTML = (await todayCardHtml()) + tcQuickHtml() + main.innerHTML;
           return;
         } else if (activeTab === "class") {
           await renderClassCodes(main);
@@ -890,7 +891,7 @@ const SCHOOL_JS = String.raw`
         if (activeTab === "home" || activeTab === "admin") {
           var d = await api("/api/ms/home");
           msData = d;
-          main.innerHTML =
+          main.innerHTML = (await todayCardHtml()) +
             '<div class="hero" style="padding:18px 14px;">' +
               '<div class="hero-icon">🏫</div>' +
               '<h1>' + esc(d.school.name) + '</h1>' +
@@ -1713,6 +1714,25 @@ const SCHOOL_JS = String.raw`
     }
 
     // ==================== 🏠 خانه‌ی پویا (همه‌ی نقش‌ها) ====================
+    async function todayCardHtml() {
+      var tday = null;
+      try { tday = await api("/api/ms/today"); } catch (e2) {}
+      if (!tday) return "";
+      return '<div class="card" style="position:relative;overflow:hidden;">' +
+        '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">' +
+          '<b style="font-size:13.5px;">📅 امروز ' + esc(tday.weekdayFa || "") + ' — ' + esc(tday.dateJ || "") + ' خورشیدی</b>' +
+          '<span class="muted" style="font-size:10.5px;">🕌 ' + esc(tday.hijri || "") + '</span>' +
+        '</div>' +
+        ((tday.occasions || []).length ? '<div style="margin-top:8px;display:flex;gap:5px;flex-wrap:wrap;">' + tday.occasions.map(function (o) {
+          return '<span style="background:linear-gradient(135deg,#eef2ff,#e0e7ff);color:#3730a3;font-size:10.5px;border-radius:99px;padding:4px 10px;">' + esc(o) + '</span>';
+        }).join("") + '</div>' : '') +
+        ((tday.events || []).length ? '<div style="margin-top:8px;">' + tday.events.map(function (eItem) {
+          return '<div style="font-size:11px;line-height:2;background:#f9fafb;border-radius:10px;padding:6px 10px;margin-top:4px;">📜 ' + esc(eItem) + '</div>';
+        }).join("") + '</div>' : '') +
+        (!(tday.occasions || []).length && !(tday.events || []).length ? '<div class="muted" style="font-size:11px;margin-top:6px;">امروز مناسبت ثبت‌شده‌ای نیست — اما روز خوبی بساز 💛</div>' : '') +
+      '</div>';
+    }
+
     async function renderHomeNew(main, d) {
       var ch = null, chStar = null, tday = null;
       try { var chd = await api("/api/ms/challenge/current"); ch = chd.challenge; chStar = chd.star; } catch (e0) {}

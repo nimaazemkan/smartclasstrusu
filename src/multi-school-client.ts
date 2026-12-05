@@ -1543,7 +1543,12 @@ const SCHOOL_JS = String.raw`
         '<a id="zoomDl" href="' + src + '" download="photo.jpg" style="position:absolute;top:14px;right:14px;width:44px;height:44px;border-radius:50%;background:rgba(255,255,255,0.16);color:#fff;font-size:19px;cursor:pointer;display:flex;align-items:center;justify-content:center;text-decoration:none;" title="دانلود">📥</a>' +
         (canEdit ? '<button id="zoomEdit" style="position:absolute;top:14px;right:66px;width:44px;height:44px;border-radius:50%;border:none;background:rgba(255,255,255,0.16);color:#fff;font-size:17px;cursor:pointer;" title="توضیحات و تگ">✏️</button>' : "") +
         capLine +
-        '<div id="zoomHint" style="position:absolute;bottom:14px;left:0;right:0;text-align:center;color:rgba(255,255,255,0.72);font-size:11px;pointer-events:none;padding:0 12px;">🔍 دوبار کلیک / اسکرول ماوس / نیشگون برای زوم — برای جابه‌جایی بکشید — ✕ برای بستن</div>' +
+        '<div style="position:absolute;bottom:44px;right:14px;display:flex;flex-direction:column;gap:8px;">' +
+          '<button id="zZoomIn" style="width:46px;height:46px;border-radius:50%;border:none;background:rgba(255,255,255,0.18);color:#fff;font-size:21px;cursor:pointer;">🔍+</button>' +
+          '<button id="zZoomOut" style="width:46px;height:46px;border-radius:50%;border:none;background:rgba(255,255,255,0.18);color:#fff;font-size:21px;cursor:pointer;">🔍−</button>' +
+          '<button id="zZoomReset" style="width:46px;height:46px;border-radius:50%;border:none;background:rgba(255,255,255,0.18);color:#fff;font-size:17px;cursor:pointer;">⟲</button>' +
+        '</div>' +
+        '<div id="zoomHint" style="position:absolute;bottom:14px;left:0;right:0;text-align:center;color:rgba(255,255,255,0.72);font-size:11px;pointer-events:none;padding:0 12px;">🔍 دکمه‌های + و − یا نیشگون / دوبار کلیک برای زوم — برای جابه‌جایی بکشید — ✕ برای بستن</div>' +
         '<div id="zoomEditPanel" style="display:none;position:absolute;bottom:0;left:0;right:0;background:rgba(16,16,26,0.97);padding:12px 14px 14px;max-height:46vh;overflow:auto;">' +
           '<div style="color:#fff;font-size:12.5px;font-weight:bold;margin-bottom:6px;">✏️ توضیحات و تگ افراد</div>' +
           '<textarea id="zDesc" rows="2" style="width:100%;box-sizing:border-box;border-radius:9px;border:1px solid rgba(255,255,255,0.25);background:rgba(255,255,255,0.1);color:#fff;padding:7px 9px;font-size:12px;resize:vertical;" placeholder="توضیح عکس (اختیاری)...">' + esc(opts.desc || "") + '</textarea>' +
@@ -1615,6 +1620,10 @@ const SCHOOL_JS = String.raw`
         wrap.style.transform = "translate(" + tx + "px," + ty + "px) scale(" + scale + ")";
         img.style.cursor = tagMode ? "crosshair" : (scale > 1 ? (dragging ? "grabbing" : "grab") : "zoom-in");
       }
+      var zin = document.getElementById("zZoomIn"), zout = document.getElementById("zZoomOut"), zrst = document.getElementById("zZoomReset");
+      if (zin) zin.onclick = function (e) { e.stopPropagation(); scale = Math.min(6, scale * 1.5); apply(); };
+      if (zout) zout.onclick = function (e) { e.stopPropagation(); scale = Math.max(1, scale / 1.5); if (scale === 1) { tx = 0; ty = 0; } apply(); };
+      if (zrst) zrst.onclick = function (e) { e.stopPropagation(); scale = 1; tx = 0; ty = 0; apply(); };
       document.getElementById("zoomClose").onclick = function (e) { e.stopPropagation(); ov.remove(); };
       ov.onclick = function (e) { if (e.target === ov) ov.remove(); };
       var editBtn = document.getElementById("zoomEdit");
@@ -3903,7 +3912,7 @@ const SCHOOL_JS = String.raw`
           : '<span class="badge-pill" style="background:rgba(16,185,129,0.2);color:#6EE7B7;">تصحیح شد ✅</span>';
         var media = g.items.map(function (it) {
           var out = "";
-          if (it.photo) out += '<img src="' + it.photo + '" style="width:104px;height:104px;object-fit:cover;border-radius:10px;cursor:zoom-in;margin:3px;" onclick="viewPhoto(this.src)" alt="" />';
+          if (it.photo) out += '<img src="' + it.photo + '" style="width:100%;max-height:320px;object-fit:contain;background:rgba(0,0,0,0.25);border-radius:12px;cursor:zoom-in;margin:6px 0;display:block;" onclick="viewPhoto(this.src)" alt="" />';
           if (it.video) out += '<video src="' + it.video + '" controls style="width:100%;max-height:210px;border-radius:10px;margin:4px 0;"></video>';
           if (it.audio) out += '<audio src="' + it.audio + '" controls style="width:100%;height:40px;margin:4px 0;"></audio>';
           if (it.text) out += '<div style="width:100%;padding:7px 9px;background:var(--surface-2);border-radius:9px;font-size:12px;margin:3px 0;">✍️ ' + esc(it.text) + (it.reviewed && it.feedback ? ' <span class="muted">— ' + esc(it.feedback) + '</span>' : '') + '</div>';

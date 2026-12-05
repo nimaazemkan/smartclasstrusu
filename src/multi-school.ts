@@ -793,6 +793,26 @@ async function msGalSendPhoto(db: D1Database, deps: any, row: any, chatId: any, 
   }
 }
 
+async function msTgSendMediaB64(token: string, chatId: string | number, method: string, field: string, fname: string, dataB64: string, caption: string, keyboard?: any): Promise<number> {
+  if (!token || !chatId || !dataB64) return 0;
+  try {
+    const m = /^data:([^;]+);base64,(.*)$/s.exec(String(dataB64));
+    if (!m) return 0;
+    const bin = Uint8Array.from(atob(m[2]), (c) => c.charCodeAt(0));
+    const fd = new FormData();
+    fd.append("chat_id", String(chatId));
+    fd.append("caption", String(caption || "").slice(0, 1024));
+    if (keyboard) fd.append("reply_markup", JSON.stringify({ inline_keyboard: keyboard }));
+    fd.append(field, new Blob([bin], { type: m[1] || "application/octet-stream" }), fname);
+    const r = await fetch(`https://api.telegram.org/bot${token}/${method}`, { method: "POST", body: fd });
+    if (!r.ok) return 0;
+    const j: any = await r.json().catch(() => ({}));
+    return Number(j?.result?.message_id || 1);
+  } catch {
+    return 0;
+  }
+}
+
 export async function msTgDownload(token: string, fileId: string): Promise<Uint8Array | null> {
   try {
     const gr = await fetch(`https://api.telegram.org/bot${token}/getFile?file_id=${encodeURIComponent(fileId)}`);
@@ -919,7 +939,7 @@ export async function msTgNotifyTeachers(db: D1Database, deps: any, schoolId: nu
   }
 }
 
-export async function msTgNotifyTeachersMapped(db: D1Database, deps: any, schoolId: number, text: string, kind: string, refId: number, keyboard?: any): Promise<void> {
+export async function msTgNotifyTeachersMapped(db: D1Database, deps: any, schoolId: number, text: string, kind: string, refId: number, keyboard?: any, media?: { kind: "photo" | "video" | "audio"; b64: string } | null): Promise<void> {
   try {
     const token = await msBotToken(db, deps, schoolId);
     const rows = await db.prepare("SELECT tg_id FROM ms_teachers WHERE school_id = ?").bind(schoolId).all();
@@ -929,7 +949,17 @@ export async function msTgNotifyTeachersMapped(db: D1Database, deps: any, school
       if (sc?.admin_tg_id) targets.push(String(sc.admin_tg_id));
     }
     for (const chatId of targets) {
-      const msgId = await msTgSend(token, chatId, text, keyboard);
+      let msgId = 0;
+      if (media && media.b64 && media.kind === "photo") {
+        msgId = await msTgSendPhoto(token, chatId, media.b64, text, keyboard);
+      } else if (media && media.b64 && media.kind === "video") {
+        msgId = await msTgSendMediaB64(token, chatId, "sendVideo", "video", "video.mp4", media.b64, text, keyboard);
+      } else if (media && media.b64 && media.kind === "audio") {
+        msgId = await msTgSendMediaB64(token, chatId, "sendVoice", "voice", "voice.ogg", media.b64, text, keyboard);
+        if (!msgId) msgId = await msTgSend(token, chatId, text + "\n(🎤 ویس ضمیمه — در اپ مدرسه بشنوید)", keyboard);
+      } else {
+        msgId = await msTgSend(token, chatId, text, keyboard);
+      }
       // ردِ تحویل همیشه ثبت می‌شود (tg_msg_id=0 یعنی ارسال ناموفق) — برای رهگیری و پاسخ معلم
       await db
         .prepare("INSERT INTO ms_tg_msgmap (school_id, kind, ref_id, chat_id, tg_msg_id, created_at) VALUES (?, ?, ?, ?, ?, ?)")
@@ -1478,9 +1508,9 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
       } else if (kind === "hw") {
         const sub: any = await db.prepare("SELECT * FROM ms_submissions WHERE id = ? AND school_id = ?").bind(id, schoolId).first();
         if (sub) {
-          // تایید = +1 امتیاز؛ ⭐ +1/+3/+5 = امتیاز دلخواه؛ رد = صفر (با منطق تفاوت، بدون دوباره‌شماری)
-          const hwScore = decision === "reject" ? 0 : decision === "p1" ? 1 : decision === "p3" ? 3 : decision === "p5" ? 5 : 1;
-          const hwFb = decision === "reject" ? "❌ نیاز به ارسال مجدد" : "✅ تایید شد — آفرین!";
+          // تایید = بدون امتیاز (فقط تایید)؛ ⭐ +3/+5 = امتیاز دلخواه؛ رد = صفر (با منطق تفاوت، بدون دوباره‌شماری)
+          const hwScore = decision === "reject" ? 0 : decision === "p1" ? 1 : decision === "p3" ? 3 : decision === "p5" ? 5 : 0;
+          const hwFb = decision === "reject" ? "❌ نیاز به ارسال مجدد" : decision === "approve" ? "✅ تایید شد — آفرین!" : "⭐ امتیاز " + hwScore + " — آفرین!";
           const mkReason = "نمره تکلیف #" + id;
           const prevRow: any = await db.prepare("SELECT COALESCE(SUM(delta),0) AS tot FROM ms_points WHERE school_id = ? AND reason = ?").bind(schoolId, mkReason).first();
           const prevAwarded = Number(prevRow?.tot || 0);
@@ -1496,7 +1526,9 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
           studentId = Number(sub.student_id);
           done = true;
           extraNotify = decision === "reject"
-            ? "❌ تکلیف شما نیاز به ارسال مجدد دارد." + (hwScore === 0 && prevAwarded !== 0 ? "" : "")
+            ? "❌ تکلیف شما نیاز به ارسال مجدد دارد."
+            : decision === "approve"
+            ? "✅ تکلیف شما تایید شد! 🎉"
             : "✅ تکلیف شما تایید شد! 🎉\n⭐ امتیاز: " + hwScore + (ptsDelta !== 0 ? "\n📥 " + (ptsDelta > 0 ? "+" : "") + ptsDelta + " به مجموع امتیازاتت اضافه شد" : "");
         }
       }
@@ -2052,12 +2084,11 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
                 if (sc?.admin_tg_id) targets.push(String(sc.admin_tg_id));
               }
               const kb = [[
-                { text: "✅ تایید (+1⭐)", callback_data: `ms:ap:${msSchool}:hw:${subId}:approve` },
+                { text: "✅ تایید تکلیف", callback_data: `ms:ap:${msSchool}:hw:${subId}:approve` },
                 { text: "❌ رد", callback_data: `ms:ap:${msSchool}:hw:${subId}:reject` },
               ], [
-                { text: "⭐ +1", callback_data: `ms:ap:${msSchool}:hw:${subId}:p1` },
-                { text: "⭐ +3", callback_data: `ms:ap:${msSchool}:hw:${subId}:p3` },
-                { text: "⭐ +5", callback_data: `ms:ap:${msSchool}:hw:${subId}:p5` },
+                { text: "⭐ امتیاز ۳+", callback_data: `ms:ap:${msSchool}:hw:${subId}:p3` },
+                { text: "⭐ امتیاز ۵+", callback_data: `ms:ap:${msSchool}:hw:${subId}:p5` },
               ]];
               for (const chatIdT of targets) {
                 try {
@@ -3144,14 +3175,14 @@ export async function handleMultiSchoolRequest(
       .run();
     const subIdHw = Number((result as any)?.meta?.last_row_id || 0);
     const kbHw = [[
-      { text: "✅ تایید (+1⭐)", callback_data: `ms:ap:${schoolId}:hw:${subIdHw}:approve` },
+      { text: "✅ تایید تکلیف", callback_data: `ms:ap:${schoolId}:hw:${subIdHw}:approve` },
       { text: "❌ رد", callback_data: `ms:ap:${schoolId}:hw:${subIdHw}:reject` },
     ], [
-      { text: "⭐ +1", callback_data: `ms:ap:${schoolId}:hw:${subIdHw}:p1` },
-      { text: "⭐ +3", callback_data: `ms:ap:${schoolId}:hw:${subIdHw}:p3` },
-      { text: "⭐ +5", callback_data: `ms:ap:${schoolId}:hw:${subIdHw}:p5` },
+      { text: "⭐ امتیاز ۳+", callback_data: `ms:ap:${schoolId}:hw:${subIdHw}:p3` },
+      { text: "⭐ امتیاز ۵+", callback_data: `ms:ap:${schoolId}:hw:${subIdHw}:p5` },
     ]];
-    await msTgNotifyTeachersMapped(db, deps, schoolId, `📤 تکلیف جدید از ${st.name}\n${text ? "📝 " + text.slice(0, 150) : photo ? "📷 عکس پیوست است" : audio ? "🎤 ویس پیوست است" : "🎥 ویدیو پیوست است"}`, "hw", subIdHw, kbHw);
+    await msTgNotifyTeachersMapped(db, deps, schoolId, `📤 تکلیف جدید از ${st.name}${text ? "\n📝 " + text.slice(0, 150) : ""}`, "hw", subIdHw, kbHw,
+      photo ? { kind: "photo", b64: photo } : video ? { kind: "video", b64: video } : audio ? { kind: "audio", b64: audio } : null);
     return jsonOut({ ok: true, id: subIdHw });
   }
 
@@ -4718,7 +4749,8 @@ export async function handleMultiSchoolRequest(
         .run();
     }
     const subIdAsg = Number((existing ? (existing as any).id : 0) || 0);
-    await msTgNotifyTeachersMapped(db, deps, schoolId, `${wasReviewed ? "🔄 ارسال مجدد" : "📤"} تکلیف جدید از ${st.name}\n📚 «${a.title}»${late ? " (با تأخیر)" : ""}${text ? "\n📝 " + text.slice(0, 150) : photo ? "\n📷 عکس پیوست است" : audio ? "\n🎤 ویس پیوست است" : video ? "\n🎥 ویدیو پیوست است" : ""}`, "hw", subIdAsg);
+    await msTgNotifyTeachersMapped(db, deps, schoolId, `${wasReviewed ? "🔄 ارسال مجدد" : "📤"} تکلیف جدید از ${st.name}\n📚 «${a.title}»${late ? " (با تأخیر)" : ""}${text ? "\n📝 " + text.slice(0, 150) : ""}`, "hw", subIdAsg, null,
+      photo ? { kind: "photo", b64: photo } : video ? { kind: "video", b64: video } : audio ? { kind: "audio", b64: audio } : null);
     return jsonOut({ ok: true, late: late === 1, resent: wasReviewed });
   }
 

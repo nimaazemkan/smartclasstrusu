@@ -1,0 +1,21 @@
+import { chromium } from "playwright";
+const browser = await chromium.launch({ args: ["--no-sandbox"] });
+const page = await (await browser.newContext()).newPage();
+page.on("console", (m) => { if (m.type() === "error") console.log("CONSOLE ERR:", m.text().slice(0, 140)); });
+await page.goto("https://smartclass.nimaazemkan.workers.dev/pel/#/login", { waitUntil: "domcontentloaded" });
+await page.waitForTimeout(1500);
+await page.fill('input[type="email"]', "admin@pel.ir");
+await page.fill('input[type="password"]', "Pel1362@");
+await page.click('button:has-text("ورود")');
+await page.waitForTimeout(2500);
+console.log("URL after login:", page.url());
+// کلیک واقعی روی لینک درس از صفحه‌ی درس‌ها
+await page.goto("https://smartclass.nimaazemkan.workers.dev/pel/#/subjects/fa6", { waitUntil: "domcontentloaded" });
+await page.waitForTimeout(2000);
+await page.click('a[href="#/lessons/fa6-l1"]');
+await page.waitForTimeout(3000);
+console.log("URL after lesson click:", page.url());
+const text = await page.evaluate(() => document.body.innerText);
+console.log("LESSON PAGE (first 2200):\n" + text.slice(0, 2200));
+await page.screenshot({ path: "/home/user/ms-e2e-tests/lesson-page.png", fullPage: false });
+await browser.close();

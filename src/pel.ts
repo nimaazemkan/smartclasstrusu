@@ -1538,6 +1538,140 @@ export function pelInjectApiBase(html: string): string {
     synth.cancel = function(){ try { if (curAudio) { curAudio.pause(); curAudio = null; } } catch(e){} return origCancel(); };
   }
 })();
+</script>` + `
+<script>
+/* کتاب درسی — متن / لغات / سوالات درس به درس (منبع: hamyar.me) */
+(function(){
+  var W = window, TB = null, TBp = null;
+  function esc(t){ return String(t == null ? "" : t).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
+  function loadTB(){
+    if (TB) return Promise.resolve(TB);
+    if (!TBp) TBp = fetch("data/textbook.json", { cache: "force-cache" }).then(function(r){ if(!r.ok) throw new Error("tb"); return r.json(); }).then(function(j){ TB = j; return j; }).catch(function(){ TBp = null; throw new Error("tb"); });
+    return TBp;
+  }
+  function blocksHtml(blocks){
+    var out = "";
+    for (var i = 0; i < blocks.length; i++) {
+      var b = blocks[i];
+      if (b.h) out += "<h4 class='ktb-h'>" + esc(b.h) + "</h4>";
+      for (var j = 0; j < (b.p || []).length; j++) out += "<p class='ktb-p'>" + esc(b.p[j]) + "</p>";
+    }
+    return out || "<p class='ktb-p muted'>محتوایی ثبت نشده است.</p>";
+  }
+  var STYLE = "#ktb-panel{margin:14px auto;max-width:860px;background:#fff;border:1px solid #d8d2f0;border-radius:16px;overflow:hidden;font-family:inherit;box-shadow:0 6px 22px rgba(80,60,180,.10);direction:rtl}" +
+    "#ktb-panel .ktb-top{background:linear-gradient(120deg,#4f46e5,#7c3aed);color:#fff;padding:12px 16px;font-weight:800;font-size:16px;display:flex;align-items:center;gap:8px;flex-wrap:wrap}" +
+    "#ktb-panel .ktb-tabs{display:flex;gap:8px;padding:12px 12px 0;flex-wrap:wrap}" +
+    "#ktb-panel .ktb-tab{border:1px solid #d8d2f0;background:#f6f4ff;color:#312e81;border-radius:999px;padding:8px 16px;font-size:14px;font-weight:700;cursor:pointer}" +
+    "#ktb-panel .ktb-tab.on{background:#4f46e5;color:#fff;border-color:#4f46e5}" +
+    "#ktb-panel .ktb-body{padding:12px 18px;max-height:460px;overflow:auto}" +
+    "#ktb-panel .ktb-h{margin:14px 0 6px;color:#4338ca;font-size:15px}" +
+    "#ktb-panel .ktb-p{margin:6px 0;line-height:2.1;font-size:14.5px;color:#1f2937}" +
+    "#ktb-panel .ktb-links{display:flex;gap:8px;padding:10px 14px 14px;flex-wrap:wrap;border-top:1px dashed #e5e0f5}" +
+    "#ktb-panel .ktb-links a{font-size:13px;font-weight:700;border-radius:10px;padding:8px 12px;text-decoration:none}" +
+    "#ktb-panel .a-chap{background:#fef3c7;color:#92400e}" +
+    "#ktb-panel .a-ham{background:#dcfce7;color:#166534}" +
+    "#ktb-panel .a-soal{background:#e0e7ff;color:#3730a3}" +
+    "#ktb-quick{margin:12px auto;max-width:860px;background:#fff;border:1px solid #d8d2f0;border-radius:16px;padding:12px 16px;direction:rtl}" +
+    "#ktb-quick .ktb-qlinks{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}" +
+    "#ktb-quick a{font-size:13px;font-weight:700;border:1px solid #c7d2fe;background:#eef2ff;color:#3730a3;border-radius:10px;padding:7px 12px;text-decoration:none}";
+  function ensureStyle(){ if (!document.getElementById("ktb-style")) { var st = document.createElement("style"); st.id = "ktb-style"; st.textContent = STYLE; document.head.appendChild(st); } }
+  function lessonPanel(){
+    var seg = (W.location.hash || "").split("/");
+    if (seg.length < 3 || seg[1] !== "lessons") return;
+    var id = seg[2], pos = id.lastIndexOf("-l");
+    if (pos < 1) return;
+    var sid = id.slice(0, pos), n = id.slice(pos + 2);
+    if (!sid || !n) return;
+    ensureStyle();
+    loadTB().then(function(tb){
+      var old = document.getElementById("ktb-panel"); if (old) old.remove();
+      var subj = (tb.subjects || {})[sid];
+      if (!subj) return;
+      var les = (subj.lessons || {})[n];
+      var el = document.createElement("section");
+      el.id = "ktb-panel";
+      var tabs = [
+        { k: "matn", t: "📖 متن کتاب" },
+        { k: "vocab", t: "📝 لغات و معنی" },
+        { k: "questions", t: "❓ سوالات و جواب" },
+      ];
+      var head = "<div class='ktb-top'>📚 کتاب درسی — " + esc(subj.name || "") + " · درس " + esc(n) + "</div>";
+      var tabsHtml = "<div class='ktb-tabs'>" + tabs.map(function(t, i){ return "<button class='ktb-tab" + (i === 0 ? " on" : "") + "' data-k='" + t.k + "'>" + t.t + "</button>"; }).join("") + "</div>";
+      var body = "<div class='ktb-body' id='ktb-body'></div>";
+      var links = subj.links || {};
+      var soalHtml = ((links.soal) || []).map(function(x){ return "<a class='a-soal' target='_blank' rel='noopener' href='" + esc(x.u) + "'>📝 " + esc(x.t) + "</a>"; }).join("");
+      var linksHtml = "<div class='ktb-links'>" +
+        "<a class='a-chap' target='_blank' rel='noopener' href='" + esc(links.chap || "http://www.chap.sch.ir/") + "'>📕 کتاب رسمی (chap.sch.ir)</a>" +
+        ((les && les.links && les.links.matn) ? "<a class='a-ham' target='_blank' rel='noopener' href='" + esc(les.links.matn) + "'>🌐 نسخه‌ی وب (همیار)</a>" : "") +
+        ((links.gambegam) ? "<a class='a-ham' target='_blank' rel='noopener' href='" + esc(links.gambegam) + "'>🧩 گام به گام کامل</a>" : "") +
+        soalHtml + "</div>";
+      el.innerHTML = head + tabsHtml + body + linksHtml;
+      var main = document.querySelector("main") || document.body;
+      main.insertBefore(el, main.firstChild);
+      var data = {
+        matn: (les && les.matn) || [],
+        vocab: (les && les.vocab) || [],
+        questions: (les && les.questions) || [],
+      };
+      function render(k){
+        var items = data[k] || [];
+        var html = "";
+        if (!items.length) html = "<p class='ktb-p muted'>برای این درس هنوز محتوایی ثبت نشده است.</p>";
+        for (var i = 0; i < items.length; i++) {
+          if (items[i].title) html += "<h3 class='ktb-h' style='font-size:16px'>" + esc(items[i].title) + "</h3>";
+          html += blocksHtml(items[i].blocks || []);
+        }
+        document.getElementById("ktb-body").innerHTML = html;
+        var bs = el.querySelectorAll(".ktb-tab");
+        for (var b = 0; b < bs.length; b++) bs[b].classList.toggle("on", bs[b].getAttribute("data-k") === k);
+      }
+      el.addEventListener("click", function(e){
+        var t = e.target;
+        if (t && t.classList && t.classList.contains("ktb-tab")) render(t.getAttribute("data-k"));
+      });
+      render("matn");
+    }).catch(function(){});
+  }
+  function subjectQuick(){
+    var seg = (W.location.hash || "").split("/");
+    if (seg.length < 3 || seg[1] !== "subjects") return;
+    var sid = seg[2];
+    if (!sid) return;
+    ensureStyle();
+    loadTB().then(function(tb){
+      var old = document.getElementById("ktb-quick"); if (old) old.remove();
+      var subj = (tb.subjects || {})[sid];
+      if (!subj) return;
+      var el = document.createElement("section");
+      el.id = "ktb-quick";
+      var ns = Object.keys(subj.lessons || {}).sort(function(a, b){ return Number(a) - Number(b); });
+      el.innerHTML = "<div style='font-weight:800;color:#4338ca'>📚 کتاب درسی — متن، لغات و سوالات درس به درس</div>" +
+        "<div class='ktb-qlinks'>" + ns.map(function(n){
+          return "<a href='#/lessons/" + sid + "-l" + n + "'>درس " + n + "</a>";
+        }).join("") + "</div>";
+      var main = document.querySelector("main") || document.body;
+      main.insertBefore(el, main.firstChild);
+    }).catch(function(){});
+  }
+  function tick(){ try { lessonPanel(); subjectQuick(); } catch(e){} }
+  var lastHash = "";
+  function tickIfChanged(){
+    var h = W.location.hash || "";
+    if (h === lastHash) return;
+    lastHash = h;
+    tick();
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", function(){ setTimeout(tickIfChanged, 400); });
+  else setTimeout(tickIfChanged, 400);
+  W.addEventListener("hashchange", function(){ setTimeout(tickIfChanged, 300); });
+  W.addEventListener("popstate", function(){ setTimeout(tickIfChanged, 300); });
+  try {
+    var op = W.history.pushState.bind(W.history), or = W.history.replaceState.bind(W.history);
+    W.history.pushState = function(){ var r = op.apply(null, arguments); setTimeout(tickIfChanged, 350); return r; };
+    W.history.replaceState = function(){ var r = or.apply(null, arguments); setTimeout(tickIfChanged, 350); return r; };
+  } catch(e){}
+  setInterval(tickIfChanged, 900);
+})();
 </script>`;
   return html.replace("</head>", shim + "</head>");
 }

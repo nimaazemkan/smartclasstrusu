@@ -1483,7 +1483,61 @@ export async function pelServeAudio(name: string): Promise<Response | null> {
   return new Response(bytes, { headers: { "content-type": String(row.mime || "audio/mpeg"), "cache-control": "public, max-age=86400" } });
 }
 
-// تزریق پایه‌ی API داخل index.html (کلاینت با window.__PEL_API_BASE__ کار می‌کند)
+// تزریق پایه‌ی API + polyfill صوتی داخل index.html
 export function pelInjectApiBase(html: string): string {
-  return html.replace("</head>", '<script>window.__PEL_API_BASE__="/api/pel";</script></head>');
+  const shim = `<script>window.__PEL_API_BASE__="/api/pel";</script>
+<script>
+/* polyfill TTS: اگر دستگاه صدای fa نداشت، گفتار از سرور پخش می‌شود (رفع «املای صوتی کار نمی‌کند») */
+(function(){
+  var W = window, curAudio = null;
+  function fire(u, name, err){
+    try { var h = u && u[name]; if (typeof h === "function") h.call(u, err ? { error: err, target: u } : { target: u }); } catch(e){}
+  }
+  function serverSpeak(text, u){
+    try { if (curAudio) { curAudio.pause(); curAudio = null; } } catch(e){}
+    text = String(text || "").slice(0, 1200);
+    if (!text) { fire(u, "onend"); return; }
+    fetch(W.__PEL_API_BASE__ + "/tts?text=" + encodeURIComponent(text), { cache: "no-store" })
+      .then(function(r){ if (!r.ok) throw new Error("tts"); return r.blob(); })
+      .then(function(b){
+        var a = new Audio(URL.createObjectURL(b)); curAudio = a;
+        a.onended = function(){ fire(u, "onend"); };
+        a.onerror = function(){ fire(u, "onend"); };
+        var pr = a.play();
+        if (pr && pr.catch) pr.catch(function(){ fire(u, "onend"); });
+      })
+      .catch(function(){ fire(u, "onend"); });
+  }
+  function faVoice(){
+    try {
+      var vs = (W.speechSynthesis && W.speechSynthesis.getVoices()) || [];
+      return vs.some(function(v){ var l = String(v.lang || "").toLowerCase(); return l.indexOf("fa") === 0 || l.indexOf("-ir") >= 0 || /persian|farsi/i.test(String(v.name || "")); });
+    } catch(e){ return false; }
+  }
+  if (!W.speechSynthesis || typeof W.SpeechSynthesisUtterance === "undefined") {
+    /* WebView بدون speechSynthesis — شبیه‌سازی کامل */
+    W.SpeechSynthesisUtterance = function(t){ this.text = String(t || ""); this.lang = ""; this.voice = null; this.rate = 1; this.pitch = 1; this.volume = 1; this.onend = null; this.onerror = null; this.onstart = null; this.onmark = null; this.onpause = null; this.onresume = null; };
+    W.speechSynthesis = {
+      speaking: false, pending: false, paused: false,
+      getVoices: function(){ return [{ voiceURI: "pel-server", name: "Persian (server)", lang: "fa-IR", localService: false, default: true }]; },
+      speak: function(u){ W.speechSynthesis.speaking = true; fire(u, "onstart"); serverSpeak(u && u.text, u); },
+      cancel: function(){ try { if (curAudio) { curAudio.pause(); curAudio = null; } } catch(e){} W.speechSynthesis.speaking = false; },
+      pause: function(){}, resume: function(){},
+      addEventListener: function(){}, removeEventListener: function(){},
+      dispatchEvent: function(){ return true; },
+    };
+  } else {
+    /* speechSynthesis هست ولی صدای فارسی نیست → speak به سرور می‌رود */
+    var synth = W.speechSynthesis, origSpeak = synth.speak.bind(synth), origCancel = synth.cancel.bind(synth);
+    synth.speak = function(u){
+      if (faVoice()) return origSpeak(u);
+      synth.speaking = true;
+      fire(u, "onstart");
+      serverSpeak(u && u.text, u);
+    };
+    synth.cancel = function(){ try { if (curAudio) { curAudio.pause(); curAudio = null; } } catch(e){} return origCancel(); };
+  }
+})();
+</script>`;
+  return html.replace("</head>", shim + "</head>");
 }

@@ -1,0 +1,18 @@
+import { chromium } from "playwright";
+const browser = await chromium.launch({ args: ["--no-sandbox"] });
+const page = await (await browser.newContext()).newPage();
+await page.goto("https://smartclass.nimaazemkan.workers.dev/pel/#/login", { waitUntil: "domcontentloaded" });
+await page.waitForTimeout(1200);
+await page.fill('input[type="email"], input[name="email"]', "admin@pel.ir");
+await page.fill('input[type="password"], input[name="password"]', "Pel1362@");
+await page.click('button:has-text("ورود")');
+await page.waitForTimeout(2000);
+await page.goto("https://smartclass.nimaazemkan.workers.dev/pel/#/lessons/fa6-l1", { waitUntil: "domcontentloaded" });
+await page.waitForTimeout(2500);
+const links = await page.evaluate(() => [...document.querySelectorAll("a")].map(a => (a.getAttribute("href") || "") + " | " + (a.textContent || "").trim().slice(0, 55)));
+console.log("LESSON PAGE LINKS:\n" + links.filter(l => !l.includes("dashboard") && !l.includes("grades |") ).join("\n").slice(0, 2500));
+const btns = await page.evaluate(() => [...document.querySelectorAll("button")].map(b => (b.textContent || "").trim().slice(0, 55)).filter(t => t.length > 1));
+console.log("\nLESSON BUTTONS:\n" + btns.join("\n").slice(0, 1500));
+const imgs = await page.evaluate(() => [...document.querySelectorAll("img")].map(i => i.getAttribute("src") + " | " + (i.alt || "").slice(0, 30)));
+console.log("\nIMGS:\n" + imgs.join("\n").slice(0, 1500));
+await browser.close();

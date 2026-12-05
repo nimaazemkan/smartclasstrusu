@@ -2570,6 +2570,8 @@ console.log("\n--- §46 📚 پل یادگیری ---");
   ok(!!f46 && (await f46.text()) === html46, "46.26 فایل استاتیک از جدول pel_files سرو شد (gzip)");
   const inj = pelInjectApiBase(html46);
   ok(inj.includes('window.__PEL_API_BASE__="/api/pel"'), "46.27 تزریق __PEL_API_BASE__ داخل index.html");
+  ok(inj.includes("polyfill TTS") && inj.includes("serverSpeak") && inj.includes("SpeechSynthesisUtterance"), "46.27b polyfill صوتی (رفع املای صوتی در دستگاه‌های بدون صدا) تزریق شد");
+  ok(inj.indexOf("__PEL_API_BASE__") < inj.indexOf("polyfill TTS"), "46.27c پایه‌ی API قبل از polyfill تنظیم می‌شود");
 
   // 46.28 بازارچه: نمونه‌سوال رایگان
   [st, dt] = await pelHandle("POST", "/marketplace/papers", { __auth: "Bearer " + teachTok }, { title: "نمونه سوال ۱", gradeId: "g2", price: 0, questions: [{ id: "pq1", type: "short_answer", prompt: "؟", answer: "5" }] }, {});

@@ -12,6 +12,7 @@ import {
   msRoomRoster,
 } from "./multi-school";
 import { pelInit, pelHandle, pelServeFile, pelServeAudio, pelInjectApiBase } from "./pel";
+import { edgeTtsSpeakLong } from "./edge-tts";
 import { buildSchoolHtml } from "./multi-school-client";
 
 // پلی‌فیل Iterator برای سازگاری کامل unpdf در تمام نسخه‌های V8 و Node
@@ -12603,14 +12604,22 @@ export default {
     {
       const u = new URL(request.url);
       const corsH = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization" };
-      if (u.pathname.startsWith("/api/pel") || u.pathname.startsWith("/pel") || u.pathname.startsWith("/media/pel-audio/") || u.pathname.startsWith("/brand/") || u.pathname.startsWith("/icons/")) {
+      if (u.pathname.startsWith("/api/pel") || u.pathname.startsWith("/pel") || u.pathname.startsWith("/media/pel-audio/") || u.pathname.startsWith("/brand/") || u.pathname.startsWith("/icons/") || u.pathname.startsWith("/worksheets/") || u.pathname.startsWith("/interactive-math/") || u.pathname.startsWith("/data/") || /^\/[A-Za-z0-9._-]+\.[A-Za-z0-9]+$/.test(u.pathname)) {
         if (request.method === "OPTIONS") return new Response(null, { headers: corsH });
         pelInit(env.telegram_bot_db as any, PANEL_PASSWORD);
         try {
-          if (u.pathname.startsWith("/brand/") || u.pathname.startsWith("/icons/")) {
-            // باندل SPA با مسیر مطلق /brand/ و /icons/ می‌خواند
+          if (u.pathname === "/pel" && !u.pathname.endsWith("/")) {
+            return Response.redirect(new URL("/pel/", u.origin).toString(), 302);
+          }
+          if (u.pathname.startsWith("/brand/") || u.pathname.startsWith("/icons/") || u.pathname.startsWith("/worksheets/") || u.pathname.startsWith("/interactive-math/") || u.pathname.startsWith("/data/") || u.pathname.startsWith("/audio/") && u.pathname.indexOf("/pel-audio/") < 0) {
+            // فایل‌هایی که SPA/صفحات بازی با مسیر مطلق ریشه می‌خوانند (/worksheets، /brand، /icons و...)
             const af = await pelServeFile(u.pathname.slice(1));
             return af || new Response("Not found", { status: 404 });
+          }
+          if (/^\/[A-Za-z0-9._-]+\.[A-Za-z0-9]+$/.test(u.pathname)) {
+            // هر فایل ریشه‌ای با پسوند (مثل /riazi2-gam-be-gam.html) از pel_files
+            const rf = await pelServeFile(u.pathname.slice(1));
+            if (rf) return rf;
           }
           if (u.pathname.startsWith("/media/pel-audio/")) {
             const audio = await pelServeAudio(u.pathname.split("/").pop() || "");
@@ -12629,6 +12638,118 @@ export default {
             const idx = await pelServeFile("index.html");
             if (idx) return serveHtml(idx);
             return new Response("pel not seeded", { status: 404 });
+          }
+          // /api/pel/tts — گفتار فارسی سمت سرور (رفع املای صوتی در دستگاه‌های بدون صدای TTS)
+          if (u.pathname === "/api/pel/tts" && request.method === "GET") {
+            const txt = String(u.searchParams.get("text") || u.searchParams.get("q") || "").slice(0, 2200);
+            if (!txt) return new Response(JSON.stringify({ error: "missing-text" }), { status: 400, headers: { "Content-Type": "application/json", ...corsH } });
+            // 1) Edge TTS (مایکروسافت) — گویش فارسی واقعی، بدون نیاز به API key
+            try {
+              const vname = /farid/i.test(String(u.searchParams.get("format") || "")) ? "fa-IR-FaridNeural" : "fa-IR-DilaraNeural";
+              const mp3 = await edgeTtsSpeakLong(txt, vname);
+              if (mp3 && mp3.length > 1200) return new Response(mp3 as any, { headers: { "Content-Type": "audio/mpeg", "Cache-Control": "private, max-age=86400", ...corsH } });
+            } catch { /* زنجیره‌ی بعدی */ }
+            const wavFromPcm = (b64: string, rate: number): Uint8Array => {
+              const raw = atob(b64); const pcm = new Uint8Array(raw.length);
+              for (let i = 0; i < raw.length; i++) pcm[i] = raw.charCodeAt(i);
+              const hdr = new Uint8Array(44); const dv = new DataView(hdr.buffer);
+              const put = (o: number, s: string) => { for (let i = 0; i < s.length; i++) hdr[o + i] = s.charCodeAt(i); };
+              put(0, "RIFF"); dv.setUint32(4, 36 + pcm.length, true); put(8, "WAVEfmt ");
+              dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+              dv.setUint32(24, rate, true); dv.setUint32(28, rate * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+              put(36, "data"); dv.setUint32(40, pcm.length, true);
+              const out = new Uint8Array(44 + pcm.length); out.set(hdr, 0); out.set(pcm, 44);
+              return out;
+            };
+            // ۱) Gemini TTS
+            const gk = String((env as any).GEMINI_API_KEY || "");
+            if (gk) {
+              for (const model of ["gemini-2.5-flash-preview-tts", "gemini-2.5-pro-preview-tts", "gemini-3.5-flash-tts", "gemini-3-flash-tts"]) {
+                try {
+                  const rr = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent?key=" + gk, {
+                    method: "POST", headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      contents: [{ parts: [{ text: txt }] }],
+                      generationConfig: { responseModalities: ["AUDIO"], speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: "Kore" } } } },
+                    }),
+                  });
+                  if (rr.ok) {
+                    const dd: any = await rr.json();
+                    const part = dd?.candidates?.[0]?.content?.parts?.[0];
+                    const m = String(part?.inlineData?.mimeType || "");
+                    const dataB64 = String(part?.inlineData?.data || "");
+                    if (dataB64) {
+                      const rate = Number((/rate=(\d+)/.exec(m) || [])[1] || 24000);
+                      return new Response(wavFromPcm(dataB64, rate), { headers: { "Content-Type": "audio/wav", "Cache-Control": "private, max-age=86400", ...corsH } });
+                    }
+                  }
+                } catch {}
+              }
+            }
+            // ۲) Groq Orpheus TTS (جایگزین playai-tts که از ۲۰۲۵ تعطیل شد) — ورودی حداکثر ۱۹۰ نویسه → تکه‌تکه + اتصال WAV
+            const chunkText = (s: string): string[] => {
+              const out: string[] = [];
+              let cur = "";
+              for (const w of s.split(/(\s+)/)) {
+                if ((cur + w).length > 190 && cur.trim()) { out.push(cur.trim()); cur = w; }
+                else cur += w;
+              }
+              if (cur.trim()) out.push(cur.trim());
+              return out.slice(0, 12);
+            };
+            const wavParts = (bufs: Uint8Array[]): Uint8Array | null => {
+              const pcmList: Uint8Array[] = [];
+              let rate = 24000;
+              for (const b of bufs) {
+                // پیدا کردن تکه‌ی data در WAV
+                let off = -1;
+                for (let i = 0; i + 8 < b.length; i++) {
+                  if (b[i] === 100 && b[i + 1] === 97 && b[i + 2] === 116 && b[i + 3] === 97) {
+                    off = i + 8;
+                    const dv0 = new DataView(b.buffer, b.byteOffset);
+                    if (b.length > 28) rate = dv0.getUint32(24, true) || rate;
+                    break;
+                  }
+                }
+                if (off < 0) return null;
+                pcmList.push(b.slice(off));
+              }
+              let total = 0;
+              for (const p of pcmList) total += p.length;
+              const out = new Uint8Array(44 + total);
+              const dv = new DataView(out.buffer);
+              const put = (o: number, s: string) => { for (let i = 0; i < s.length; i++) out[o + i] = s.charCodeAt(i); };
+              put(0, "RIFF"); dv.setUint32(4, 36 + total, true); put(8, "WAVEfmt ");
+              dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+              dv.setUint32(24, rate, true); dv.setUint32(28, rate * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+              put(36, "data"); dv.setUint32(40, total, true);
+              let o = 44;
+              for (const p of pcmList) { out.set(p, o); o += p.length; }
+              return out;
+            };
+            for (const voice of ["noura", "lulwa", "aisha", "abdullah", "fahad", "sultan"]) {
+              try {
+                const chunks = chunkText(txt);
+                const bufs: Uint8Array[] = [];
+                let okAll = true;
+                for (const ch of chunks) {
+                  const rr = await fetch("https://api.groq.com/openai/v1/audio/speech", {
+                    method: "POST", headers: { "Authorization": "Bearer " + env.GROQ_API_KEY, "Content-Type": "application/json" },
+                    body: JSON.stringify({ model: "canopylabs/orpheus-arabic-saudi", voice, input: ch, response_format: "wav" }),
+                  });
+                  if (!rr.ok) { okAll = false; break; }
+                  const bb = new Uint8Array(await rr.arrayBuffer());
+                  if (bb.length < 100) { okAll = false; break; }
+                  bufs.push(bb);
+                }
+                if (okAll && bufs.length) {
+                  const wav = wavParts(bufs);
+                  if (wav && wav.length > 1000) return new Response(wav, { headers: { "Content-Type": "audio/wav", "Cache-Control": "private, max-age=86400", ...corsH } });
+                  if (bufs.length === 1) return new Response(bufs[0], { headers: { "Content-Type": "audio/wav", "Cache-Control": "private, max-age=86400", ...corsH } });
+                }
+              } catch {}
+            }
+            return new Response(JSON.stringify({ error: "tts-unavailable" }), { status: 404, headers: { "Content-Type": "application/json", ...corsH } });
           }
           // /api/pel/*
           const apiPath = u.pathname.replace(/^\/api\/pel/, "") || "/";

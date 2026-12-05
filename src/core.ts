@@ -12603,10 +12603,15 @@ export default {
     {
       const u = new URL(request.url);
       const corsH = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization" };
-      if (u.pathname.startsWith("/api/pel") || u.pathname.startsWith("/pel") || u.pathname.startsWith("/media/pel-audio/")) {
+      if (u.pathname.startsWith("/api/pel") || u.pathname.startsWith("/pel") || u.pathname.startsWith("/media/pel-audio/") || u.pathname.startsWith("/brand/") || u.pathname.startsWith("/icons/")) {
         if (request.method === "OPTIONS") return new Response(null, { headers: corsH });
         pelInit(env.telegram_bot_db as any, PANEL_PASSWORD);
         try {
+          if (u.pathname.startsWith("/brand/") || u.pathname.startsWith("/icons/")) {
+            // باندل SPA با مسیر مطلق /brand/ و /icons/ می‌خواند
+            const af = await pelServeFile(u.pathname.slice(1));
+            return af || new Response("Not found", { status: 404 });
+          }
           if (u.pathname.startsWith("/media/pel-audio/")) {
             const audio = await pelServeAudio(u.pathname.split("/").pop() || "");
             return audio || new Response("Not found", { status: 404 });

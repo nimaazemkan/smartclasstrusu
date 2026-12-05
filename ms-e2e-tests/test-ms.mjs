@@ -2479,9 +2479,9 @@ console.log("\n--- §46 📚 پل یادگیری ---");
   ok(h46.includes('id="pelFrame"') && h46.includes("/pel/"), "46.2 iframe پل یادگیری با مسیر /pel/");
   ok((h46.match(/<script>/g) || []).length === 2, "46.3 هنوز دقیقاً ۲ بلاک اسکریپت — رگرسیون تب‌بار بدون script اضافه");
 
-  // 46.4 grades عمومی (بدون لاگین)
+  // 46.4 مرور مهمان: grades بدون لاگین → 200 با آمار صفر («شروع رایگان»)
   let [st, dt] = await pelHandle("GET", "/grades", {}, {}, {});
-  ok(st === 200 && dt.grades && dt.grades.length === 6, "46.4 /api/pel/grades شش پایه‌ی تحصیلی");
+  ok(st === 200 && dt.grades.length === 6 && dt.stats.answered === 0, "46.4 مرور مهمان /grades (شروع رایگان — بدون دیوار ورود)");
 
   // 46.5 ساخت ادمین مستقیم در store (مثل تست‌های جنگو) + ورود
   const { pbkdf2Sync, randomBytes } = await import("crypto");
@@ -2506,6 +2506,13 @@ console.log("\n--- §46 📚 پل یادگیری ---");
   ok(st === 403, "46.9 ثبت‌نام با نقش معلم/مدیر 403 (مثل جنگو)");
   [st, dt] = await pelHandle("GET", "/auth/me", { __auth: "Bearer " + stuTok }, {}, {});
   ok(st === 200 && dt.user.fullName === "دانش آموز تست" && dt.user.level === 1, "46.10 /auth/me با سطح و پیشرفت");
+  // رگرسیون: کلید accessToken (فرانت‌اند فقط این را می‌خواند)
+  ok(typeof dt.user === "object", "46.10b پاسخ auth/me ساختار user دارد");
+  [st, dt] = await pelHandle("POST", "/auth/login", {}, { email: "stu@test.ir", password: "Stud123" }, {});
+  ok(st === 200 && typeof dt.accessToken === "string" && dt.accessToken === dt.token, "46.10c لاگین: کلید accessToken وجود دارد (باگ فرانت‌اند — رگرسیون)");
+  const stuTok2 = dt.accessToken;
+  [st, dt] = await pelHandle("GET", "/grades", { __auth: "Bearer " + stuTok2 }, {}, {});
+  ok(st === 200 && dt.grades.length === 6 && typeof dt.grades[0].subjectCount === "number" && dt.stats && typeof dt.stats.totalQuestions === "number", "46.10d /grades با subjectCount + stats (شکل دقیق اصلی)");
 
   // 46.11-46.12 معلم محتوا می‌سازد؛ دانش‌آموز می‌خواند (بدون پاسخ)
   [st, dt] = await pelHandle("POST", "/auth/login", {}, { email: "teach@test.ir", password: "Teach123" }, {});
@@ -2513,6 +2520,12 @@ console.log("\n--- §46 📚 پل یادگیری ---");
   [st, dt] = await pelHandle("POST", "/teacher/subjects", { __auth: "Bearer " + teachTok }, { gradeId: "g2", name: "ریاضی تست", icon: "🧮" }, {});
   ok(st === 201 && dt.subject.id.startsWith("own-"), "46.11 معلم درس جدید می‌سازد");
   const subjId = dt.subject.id;
+  // رگرسیون باگ «ریاضی لود نمی‌شود»: شکل دقیق /grades/subject/*
+  [st, dt] = await pelHandle("GET", "/grades/subject/" + subjId, { __auth: "Bearer " + stuTok }, {}, {});
+  ok(st === 200 && dt.subject && Array.isArray(dt.lessons) && "exercise" in dt, "46.11b /grades/subject → {subject, lessons, exercise} (شکل دقیق اصلی)");
+  ok(dt.subject.gradeName === "پایه دوم" && dt.lessons.length === 0, "46.11c gradeName و lessons در پاسخ");
+  [st, dt] = await pelHandle("GET", "/grades/g2", { __auth: "Bearer " + stuTok }, {}, {});
+  ok(st === 200 && dt.grade && Array.isArray(dt.subjects) && dt.subjects.length >= 1, "46.11d /grades/g2 → {grade, subjects}");
   [st, dt] = await pelHandle("POST", "/teacher/subjects/" + subjId + "/lessons", { __auth: "Bearer " + teachTok }, { title: "جمع و تفریق", content: "متن درس" }, {});
   ok(st === 201, "46.12 معلم جلسه اضافه می‌کند");
   const lessonId = dt.lesson.id;
@@ -2563,6 +2576,24 @@ console.log("\n--- §46 📚 پل یادگیری ---");
   ok(st === 201, "46.28 معلم نمونه‌سوال می‌سازد");
   [st, dt] = await pelHandle("GET", "/marketplace/papers", { __auth: "Bearer " + stuTok }, {}, {});
   ok(st === 200 && dt.papers[0].isPurchased === true && !("questions" in dt.papers[0]), "46.29 فهرست بازارچه بدون سؤالات + رایگان = باز");
+
+  // 46.30-46.33 قراردادهای دقیق auth
+  [st, dt] = await pelHandle("PATCH", "/auth/me", { __auth: "Bearer " + stuTok }, { fullName: "نام جدید", gradeId: "g3" }, {});
+  ok(st === 200 && dt.user.fullName === "نام جدید" && dt.user.gradeId === "g3", "46.30 PATCH /auth/me پروفایل را به‌روز می‌کند");
+  [st, dt] = await pelHandle("POST", "/auth/login", {}, { email: "not-exist@test.ir", password: "x" }, {});
+  ok(st === 404, "46.31 لاگین ایمیل ناشناس → 404 (مثل جنگو)");
+  [st, dt] = await pelHandle("POST", "/auth/logout", {}, {}, {});
+  ok(st === 200 && dt.ok === true, "46.32 logout → {ok:true}");
+  [st, dt] = await pelHandle("GET", "/no-such-route", {}, {}, {});
+  ok(st === 404 && dt.error === "مسیر یافت نشد.", "46.33 مسیر ناشناس → پیام دقیق اصلی");
+  // 46.34 اقدام‌ها همچنان پشت ورود: ثبت پاسخ مهمان → 401
+  [st, dt] = await pelHandle("POST", "/submissions", {}, { questionId: "ma-1", answer: "4" }, {});
+  ok(st === 401, "46.34 ثبت تمرین بدون ورود → 401 (اقدام‌ها همچنان محافظت‌شده)");
+  // 46.35 مرور مهمان درس/آزمون mask
+  [st, dt] = await pelHandle("GET", "/lessons/" + lessonId, {}, {}, {});
+  ok(st === 200 && dt.lesson, "46.35 مرور مهمان درس (بدون ورود)");
+  [st, dt] = await pelHandle("GET", "/exams", {}, {}, {});
+  ok(st === 200 && !("answer" in (dt.exams[0].questions[0] || {})), "46.36 فهرست آزمون برای مهمان mask شده");
 }
 
 console.log("نتیجه: ✅ " + pass + " موفق | ❌ " + fail + " ناموفق");

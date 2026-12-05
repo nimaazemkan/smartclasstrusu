@@ -2537,12 +2537,14 @@ ${E.slice(0,300)}`),O({ok:!0})}if(i==="/api/ms/edu/chat"&&t.method==="GET"&&(u||
     "#ktb-panel .ktb-links{display:flex;gap:8px;padding:10px 14px 14px;flex-wrap:wrap;border-top:1px dashed #e5e0f5}" +
     "#ktb-panel .ktb-links a{font-size:13px;font-weight:700;border-radius:10px;padding:8px 12px;text-decoration:none}" +
     "#ktb-panel .a-chap{background:#fef3c7;color:#92400e}" +
+    "#ktb-panel .a-book{background:#059669;color:#fff}" +
     "#ktb-panel .a-ham{background:#dcfce7;color:#166534}" +
     "#ktb-panel .a-soal{background:#e0e7ff;color:#3730a3}" +
     "#ktb-quick{margin:12px auto;max-width:860px;background:#fff;border:1px solid #d8d2f0;border-radius:16px;padding:12px 16px;direction:rtl}" +
     "#ktb-quick .ktb-qlinks{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}" +
     "#ktb-quick a{font-size:13px;font-weight:700;border:1px solid #c7d2fe;background:#eef2ff;color:#3730a3;border-radius:10px;padding:7px 12px;text-decoration:none}";
   function ensureStyle(){ if (!document.getElementById("ktb-style")) { var st = document.createElement("style"); st.id = "ktb-style"; st.textContent = STYLE; document.head.appendChild(st); } }
+  function faNum(v){ return String(v).replace(/[0-9]/g, function(d){ return "\u06F0\u06F1\u06F2\u06F3\u06F4\u06F5\u06F6\u06F7\u06F8\u06F9"[+d]; }); }
   function lessonPanel(){
     var seg = (W.location.hash || "").split("/");
     if (seg.length < 3 || seg[1] !== "lessons") return;
@@ -2563,13 +2565,21 @@ ${E.slice(0,300)}`),O({ok:!0})}if(i==="/api/ms/edu/chat"&&t.method==="GET"&&(u||
         { k: "vocab", t: "\u{1F4DD} \u0644\u063A\u0627\u062A \u0648 \u0645\u0639\u0646\u06CC" },
         { k: "questions", t: "\u2753 \u0633\u0648\u0627\u0644\u0627\u062A \u0648 \u062C\u0648\u0627\u0628" },
       ];
-      var head = "<div class='ktb-top'>\u{1F4DA} \u06A9\u062A\u0627\u0628 \u062F\u0631\u0633\u06CC \u2014 " + esc(subj.name || "") + " \xB7 \u062F\u0631\u0633 " + esc(n) + "</div>";
+      var head = "<div class='ktb-top'>\u{1F4DA} \u06A9\u062A\u0627\u0628 \u062F\u0631\u0633\u06CC \u2014 " + esc(subj.name || "") + " \xB7 \u062F\u0631\u0633 " + esc(faNum(n)) + "</div>";
       var tabsHtml = "<div class='ktb-tabs'>" + tabs.map(function(t, i){ return "<button class='ktb-tab" + (i === 0 ? " on" : "") + "' data-k='" + t.k + "'>" + t.t + "</button>"; }).join("") + "</div>";
       var body = "<div class='ktb-body' id='ktb-body'></div>";
       var links = subj.links || {};
       var soalHtml = ((links.soal) || []).map(function(x){ return "<a class='a-soal' target='_blank' rel='noopener' href='" + esc(x.u) + "'>\u{1F4DD} " + esc(x.t) + "</a>"; }).join("");
-      var linksHtml = "<div class='ktb-links'>" +
-        "<a class='a-chap' target='_blank' rel='noopener' href='" + esc(links.chap || "http://www.chap.sch.ir/") + "'>\u{1F4D5} \u06A9\u062A\u0627\u0628 \u0631\u0633\u0645\u06CC (chap.sch.ir)</a>" +
+      var bk = subj.book || {};
+      var lb = (les && les.bp) || null;
+      var bookBtn = "";
+      if (bk.url && lb) {
+        var pg = (les.bs && les.bs[0]) ? les.bs[0] : lb[0];
+        var lbl = (lb[0] === lb[1]) ? ("\u0635\u0641\u062D\u0647\u200C\u06CC " + esc(faNum(lb[0]))) : ("\u0635\u0641\u062D\u0627\u062A " + esc(faNum(lb[0])) + " \u062A\u0627 " + esc(faNum(lb[1])));
+        bookBtn = "<a class='a-book' target='_blank' rel='noopener' href='" + esc(bk.url) + "#page=" + pg + "'>\u{1F4D6} \u0635\u0641\u062D\u0647\u200C\u06CC \u06A9\u062A\u0627\u0628 \u0631\u0633\u0645\u06CC \u2014 " + lbl + "</a>";
+      }
+      var linksHtml = "<div class='ktb-links'>" + bookBtn +
+        "<a class='a-chap' target='_blank' rel='noopener' href='" + esc(bk.chap || links.chap || "http://www.chap.sch.ir/") + "'>\u{1F4D5} \u0635\u0641\u062D\u0647\u200C\u06CC \u06A9\u062A\u0627\u0628 (chap.sch.ir)</a>" +
         ((les && les.links && les.links.matn) ? "<a class='a-ham' target='_blank' rel='noopener' href='" + esc(les.links.matn) + "'>\u{1F310} \u0646\u0633\u062E\u0647\u200C\u06CC \u0648\u0628 (\u0647\u0645\u06CC\u0627\u0631)</a>" : "") +
         ((links.gambegam) ? "<a class='a-ham' target='_blank' rel='noopener' href='" + esc(links.gambegam) + "'>\u{1F9E9} \u06AF\u0627\u0645 \u0628\u0647 \u06AF\u0627\u0645 \u06A9\u0627\u0645\u0644</a>" : "") +
         soalHtml + "</div>";
@@ -2613,10 +2623,15 @@ ${E.slice(0,300)}`),O({ok:!0})}if(i==="/api/ms/edu/chat"&&t.method==="GET"&&(u||
       var el = document.createElement("section");
       el.id = "ktb-quick";
       var ns = Object.keys(subj.lessons || {}).sort(function(a, b){ return Number(a) - Number(b); });
+      var bk = subj.book || {};
       el.innerHTML = "<div style='font-weight:800;color:#4338ca'>\u{1F4DA} \u06A9\u062A\u0627\u0628 \u062F\u0631\u0633\u06CC \u2014 \u0645\u062A\u0646\u060C \u0644\u063A\u0627\u062A \u0648 \u0633\u0648\u0627\u0644\u0627\u062A \u062F\u0631\u0633 \u0628\u0647 \u062F\u0631\u0633</div>" +
         "<div class='ktb-qlinks'>" + ns.map(function(n){
-          return "<a href='#/lessons/" + sid + "-l" + n + "'>\u062F\u0631\u0633 " + n + "</a>";
-        }).join("") + "</div>";
+          var l = (subj.lessons || {})[n] || {};
+          var pg = (l.bp ? " \xB7 \u0635\u0641\u062D\u0647 " + esc(faNum(l.bp[0])) : "");
+          return "<a href='#/lessons/" + sid + "-l" + n + "'>\u062F\u0631\u0633 " + esc(faNum(n)) + pg + "</a>";
+        }).join("") +
+        (bk.url ? "<a target='_blank' rel='noopener' href='" + esc(bk.url) + "' style='background:#059669;color:#fff;border-color:#059669'>\u{1F4D6} PDF \u06A9\u062A\u0627\u0628 \u0631\u0633\u0645\u06CC</a>" : "") +
+        "</div>";
       var main = document.querySelector("main") || document.body;
       main.insertBefore(el, main.firstChild);
     }).catch(function(){});

@@ -5827,6 +5827,11 @@ ${SCHOOL_JS}
   <script>
 ${LIVE_CLASS_JS}
   </script>
+  <div id="pelTabBar" style="position:fixed;top:0;right:0;left:0;z-index:2147483000;display:flex;gap:6px;align-items:center;direction:rtl;background:linear-gradient(90deg,#312e81,#4f46e5);padding:6px 10px;font-family:Vazirmatn,Tahoma,sans-serif;box-shadow:0 2px 10px rgba(0,0,0,.25)">
+    <button id="pelTabSchool" onclick="document.getElementById('pelFrame').style.display='none';document.getElementById('pelFrame').src='about:blank';this.style.background='#fff';this.style.color='#312e81';var p=document.getElementById('pelTabPel');p.style.background='rgba(255,255,255,.22)';p.style.color='#fff';" style="flex:1;padding:8px 10px;border-radius:10px;border:0;background:#fff;color:#312e81;font-weight:800;font-size:13px;cursor:pointer">🏫 مدرسه</button>
+    <button id="pelTabPel" onclick="var f=document.getElementById('pelFrame');if(f.src.indexOf('/pel')&lt;0){f.src='/pel/';}f.style.display='block';this.style.background='#fff';this.style.color='#312e81';var s=document.getElementById('pelTabSchool');s.style.background='rgba(255,255,255,.22)';s.style.color='#fff';" style="flex:1;padding:8px 10px;border-radius:10px;border:0;background:rgba(255,255,255,.22);color:#fff;font-weight:800;font-size:13px;cursor:pointer">📚 پل یادگیری</button>
+  </div>
+  <iframe id="pelFrame" title="پل یادگیری" style="display:none;position:fixed;inset:0;z-index:2147482999;width:100vw;height:100vh;border:0;background:#fff" src="about:blank"></iframe>
 </body>
 </html>`;
 }

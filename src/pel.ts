@@ -1,0 +1,1414 @@
+// ==================== 📚 پل یادگیری — پورت وفادارانه‌ی pelcore.py ====================
+// منطق سایت جنگویی «پل یادگیری» روی Cloudflare Worker + Turso (رایگان و دائمی).
+// قرارداد: pelHandle(method, path, query, body, headers, files) -> {status, data}
+import type { D1Database } from "@cloudflare/workers-types";
+
+type Row = Record<string, any>;
+type PelResp = [number, any];
+
+let DB: D1Database;
+let SECRET = "";
+
+export function pelInit(db: D1Database, secret: string): void {
+  DB = db;
+  SECRET = secret || "pel-secret";
+}
+
+// ---------- ابزارها ----------
+const nowIso = (): string => new Date().toISOString().replace(/\.\d{3}Z$/, "Z");
+const today = (): string => new Date().toISOString().slice(0, 10);
+export function uid(p: string): string {
+  return p + "-" + Math.random().toString(16).slice(2, 12);
+}
+function pempty(v: any): boolean {
+  if (v === null || v === undefined || v === false) return true;
+  if (v === true) return false;
+  if (typeof v === "number") return v === 0;
+  if (typeof v === "string") return v === "" || v === "0";
+  if (Array.isArray(v)) return v.length === 0;
+  if (typeof v === "object") return Object.keys(v).length === 0;
+  return !v;
+}
+const pround = (x: number): number => (x >= 0 ? Math.floor(x + 0.5) : -Math.floor(-x + 0.5));
+
+function b64url(s: string): string {
+  const bytes = new TextEncoder().encode(s);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+function b64urlDecode(s: string): string {
+  const pad = s + "=".repeat((4 - (s.length % 4)) % 4);
+  const bin = atob(pad.replace(/-/g, "+").replace(/_/g, "/"));
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+const EMAIL_RE = /^[^@\s/\\]+@[^@\s/\\]+\.[^@\s/\\]{2,}$/;
+const validEmail = (e: string): boolean => !!e && EMAIL_RE.test(e);
+
+// ---------- رمز و توکن (WebCrypto) ----------
+async function pbkdf2(pw: string, salt: string, iter: number): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(pw), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", salt: new TextEncoder().encode(salt), iterations: iter, hash: "SHA-256" }, key, 256);
+  const bytes = new Uint8Array(bits);
+  let bin = "";
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+export async function hashPw(pw: string): Promise<string> {
+  const salt = Math.random().toString(36).slice(2, 12);
+  const iter = 60000;
+  return "pbkdf2_sha256$" + iter + "$" + salt + "$" + (await pbkdf2(pw, salt, iter));
+}
+async function checkPw(pw: string, hashed: string): Promise<boolean> {
+  try {
+    const parts = String(hashed || "").split("$");
+    if (parts.length !== 4 || parts[0] !== "pbkdf2_sha256") return false;
+    const want = await pbkdf2(pw, parts[2], Number(parts[1]));
+    return want === parts[3];
+  } catch {
+    return false;
+  }
+}
+async function hmacHex(payload: string): Promise<string> {
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(SECRET), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const sig = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(payload));
+  const bytes = new Uint8Array(sig);
+  let hex = "";
+  for (const b of bytes) hex += b.toString(16).padStart(2, "0");
+  return hex;
+}
+async function makeToken(user: Row): Promise<string> {
+  const payload = b64url(JSON.stringify({ u: user.id, e: Math.floor(Date.now() / 1000) + 2592000, r: user.role }));
+  return payload + "." + (await hmacHex(payload));
+}
+async function parseToken(authorization: string): Promise<Row | null> {
+  if (!authorization) return null;
+  const token = authorization.trim().replace(/^Bearer\s+/i, "");
+  if (token.startsWith("local:")) return null;
+  const parts = token.split(".");
+  if (parts.length !== 2) return null;
+  const want = await hmacHex(parts[0]);
+  if (want !== parts[1]) return null;
+  try {
+    const data = JSON.parse(b64urlDecode(parts[0]));
+    if (!data || !data.u || !data.e || data.e < Math.floor(Date.now() / 1000)) return null;
+  } catch {
+    return null;
+  }
+  for (const u of (await pelGet("users")) as Row[]) if (u.id === (JSON.parse(b64urlDecode(parts[0])).u)) return u;
+  return null;
+}
+
+// ---------- store: قرارداد get/put روی Turso ----------
+const CHUNK = 700000;
+async function ensurePelTables(): Promise<void> {
+  await DB.prepare("CREATE TABLE IF NOT EXISTS pel_items (collection TEXT NOT NULL, item_id TEXT NOT NULL, seq INTEGER DEFAULT 0, part INTEGER DEFAULT 0, data TEXT NOT NULL, PRIMARY KEY (collection, item_id, part))").run();
+  await DB.prepare("CREATE TABLE IF NOT EXISTS pel_files (path TEXT PRIMARY KEY, mime TEXT, size INTEGER, gz TEXT NOT NULL)").run();
+  await DB.prepare("CREATE TABLE IF NOT EXISTS pel_audio (name TEXT PRIMARY KEY, mime TEXT, data TEXT NOT NULL)").run();
+}
+let ensured = false;
+export async function pelGet(collection: string): Promise<any[]> {
+  if (!ensured) { await ensurePelTables(); ensured = true; }
+  const rs = await DB.prepare("SELECT item_id, part, data FROM pel_items WHERE collection = ? ORDER BY item_id, part").bind(collection).all();
+  const byId = new Map<string, string[]>();
+  for (const r of (rs.results || []) as Row[]) {
+    const arr = byId.get(String(r.item_id)) || [];
+    arr[Number(r.part) || 0] = String(r.data);
+    byId.set(String(r.item_id), arr);
+  }
+  const out: any[] = [];
+  for (const chunks of byId.values()) {
+    try { out.push(JSON.parse(chunks.join(""))); } catch {}
+  }
+  return out;
+}
+export async function pelPut(collection: string, items: any[]): Promise<void> {
+  if (!ensured) { await ensurePelTables(); ensured = true; }
+  const rs = await DB.prepare("SELECT DISTINCT item_id FROM pel_items WHERE collection = ?").bind(collection).all();
+  const existing = new Set((rs.results || []).map((r: any) => String(r.item_id)));
+  const seen = new Set<string>();
+  let seq = 0;
+  for (const item of items || []) {
+    const id = String(item && item.id != null ? item.id : "row" + seq);
+    seen.add(id);
+    const json = JSON.stringify(item);
+    const parts: string[] = [];
+    for (let i = 0; i < json.length; i += CHUNK) parts.push(json.slice(i, i + CHUNK));
+    for (let p = 0; p < parts.length; p++) {
+      await DB.prepare("INSERT OR REPLACE INTO pel_items (collection, item_id, seq, part, data) VALUES (?, ?, ?, ?, ?)").bind(collection, id, seq, p, parts[p]).run();
+    }
+    seq++;
+  }
+  for (const id of existing) {
+    if (!seen.has(id)) await DB.prepare("DELETE FROM pel_items WHERE collection = ? AND item_id = ?").bind(collection, id).run();
+  }
+}
+
+// ---------- سطح و نشان‌ها ----------
+function levels(): Row[] {
+  return [
+    { level: 1, minXp: 0, maxXp: 150, title: "نوآموز باهوش 🎒" },
+    { level: 2, minXp: 151, maxXp: 400, title: "کاوشگر دانا 🔍" },
+    { level: 3, minXp: 401, maxXp: 800, title: "پوینده دانش 📖" },
+    { level: 4, minXp: 801, maxXp: 1400, title: "ستاره درخشان ⭐" },
+    { level: 5, minXp: 1401, maxXp: 2200, title: "دانشمند جوان 🔬" },
+    { level: 6, minXp: 2201, maxXp: 3200, title: "نابغه کوچک 💡" },
+    { level: 7, minXp: 3201, maxXp: 4500, title: "قهرمان علم 🏆" },
+    { level: 8, minXp: 4501, maxXp: 6000, title: "استاد فرزانه 🎓" },
+    { level: 9, minXp: 6001, maxXp: 8000, title: "دانای کل 🌌" },
+    { level: 10, minXp: 8001, maxXp: 999999999, title: "اسطوره یادگیری 👑" },
+  ];
+}
+function calcLevel(xp: number): Row {
+  const tbl = levels();
+  let cur = tbl[0];
+  let nxt = tbl[0];
+  for (const lv of tbl) if (lv.minXp <= xp && xp <= lv.maxXp) { cur = lv; break; }
+  for (const lv of tbl) if (lv.level === cur.level + 1) { nxt = lv; break; }
+  const rng = cur.maxXp - cur.minXp;
+  const prog = Math.max(0, xp - cur.minXp);
+  return { level: cur.level, levelTitle: cur.title, nextLevelXp: nxt.minXp, levelProgress: rng > 0 ? Math.min(100, pround((prog / rng) * 100)) : 100 };
+}
+function badges(): Row[] {
+  return [
+    { id: "first-step", title: "نخستین گام 🌟", description: "حل اولین تمرین", icon: "🌟", category: "learning", xpReward: 50, coinsReward: 20 },
+    { id: "streak-3", title: "شعله پایداری 🔥", description: "۳ روز فعالیت پشت‌سرهم", icon: "🔥", category: "streak", xpReward: 100, coinsReward: 35 },
+    { id: "math-star", title: "ستاره ریاضی 🧮", description: "۱۰ تمرین ریاضی درست", icon: "🧮", category: "learning", xpReward: 120, coinsReward: 40 },
+    { id: "farsi-master", title: "استاد ادبیات ✍️", description: "۱۰ تمرین فارسی درست", icon: "✍️", category: "learning", xpReward: 120, coinsReward: 40 },
+    { id: "exam-ace", title: "بی‌نقص در آزمون 🎯", description: "کسب نمره ۲۰ در یک آزمون", icon: "🎯", category: "exam", xpReward: 200, coinsReward: 80 },
+    { id: "bookworm", title: "کتاب‌خوان پرتلاش 📚", description: "مطالعه ۱۰ درس", icon: "📚", category: "learning", xpReward: 150, coinsReward: 50 },
+    { id: "speed-runner", title: "تیزهوش پرسرعت ⚡", description: "آزمون با زمان کم و نمره بالا", icon: "⚡", category: "exam", xpReward: 150, coinsReward: 60 },
+    { id: "poet", title: "شاعر کوچک 🌸", description: "تکمیل درس‌های شعر فارسی", icon: "🌸", category: "learning", xpReward: 100, coinsReward: 30 },
+  ];
+}
+function toPublic(u: Row): Row {
+  const xp = Number(u.xp || 0);
+  const lvl = calcLevel(xp);
+  return {
+    id: u.id, email: u.email, fullName: u.fullName, role: u.role,
+    avatar: u.avatar || "🦊", gradeId: u.gradeId || "g1",
+    xp, coins: Number(u.coins || 0), streak: Number(u.streak || 1),
+    level: lvl.level, levelTitle: lvl.levelTitle,
+    nextLevelXp: lvl.nextLevelXp, levelProgress: lvl.levelProgress,
+    unlockedBadges: u.unlockedBadges || [],
+    createdAt: u.createdAt,
+  };
+}
+function touchStreak(u: Row): void {
+  const t = today();
+  const last = u.lastActiveDate || "";
+  if (last === t) return;
+  const y = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  u.streak = last === y ? Number(u.streak || 1) + 1 : 1;
+  u.lastActiveDate = t;
+}
+function awardBadges(u: Row, subs: Row[]): void {
+  if (!Array.isArray(u.unlockedBadges)) u.unlockedBadges = [];
+  let mathN = 0, farsiN = 0;
+  for (const s of subs) {
+    if (!s.isCorrect) continue;
+    const qid = String(s.questionId || "");
+    if (qid.startsWith("ma")) mathN++;
+    if (qid.startsWith("fa")) farsiN++;
+  }
+  const done: any[] = Array.isArray(u.completedLessonIds) ? u.completedLessonIds : [];
+  const faLessons = done.filter((d) => String(d).startsWith("fa")).length;
+  const results: Row[] = u.__examResults || [];
+  const examPerfect = results.some((r) => Number(r.percentage || 0) === 100);
+  const speedRun = results.some((r) => Number(r.percentage || 0) >= 85 && Number(r.timeSpentSeconds || 0) < 300);
+  const conds: Record<string, boolean> = {
+    "first-step": subs.length >= 1,
+    bookworm: done.length >= 10,
+    "streak-3": Number(u.streak || 0) >= 3,
+    "math-star": mathN >= 10,
+    "farsi-master": farsiN >= 10,
+    "exam-ace": examPerfect,
+    "speed-runner": speedRun,
+    poet: faLessons >= 5,
+  };
+  for (const b of badges()) {
+    if (u.unlockedBadges.indexOf(b.id) < 0 && conds[b.id]) {
+      u.unlockedBadges.push(b.id);
+      u.xp = Number(u.xp || 0) + b.xpReward;
+      u.coins = Number(u.coins || 0) + b.coinsReward;
+    }
+  }
+}
+async function audit(user: Row | null, action: string, entityType: string, entityId: any, details: string): Promise<void> {
+  const logs = (await pelGet("auditLog")) as Row[];
+  logs.unshift({
+    id: uid("log"), userId: user ? user.id : null, userName: user ? user.fullName : "سامانه",
+    userRole: user ? user.role : "system", action, entityType, entityId, details, createdAt: nowIso(),
+  });
+  await pelPut("auditLog", logs.slice(0, 500));
+}
+
+// ---------- محتوا ----------
+function gradesMeta(): Row[] {
+  return [
+    { id: "g1", number: 1, name: "پایه اول", icon: "1️⃣" },
+    { id: "g2", number: 2, name: "پایه دوم", icon: "2️⃣" },
+    { id: "g3", number: 3, name: "پایه سوم", icon: "3️⃣" },
+    { id: "g4", number: 4, name: "پایه چهارم", icon: "4️⃣" },
+    { id: "g5", number: 5, name: "پایه پنجم", icon: "5️⃣" },
+    { id: "g6", number: 6, name: "پایه ششم", icon: "6️⃣" },
+  ];
+}
+const DIGITS: Record<string, string> = { "۰": "0", "۱": "1", "۲": "2", "۳": "3", "۴": "4", "۵": "5", "۶": "6", "۷": "7", "۸": "8", "۹": "9", "٤": "4", "٥": "5" };
+function normalizeStr(s: any): string {
+  let out = String(s || "").trim().toLowerCase();
+  out = out.replace(/[\u06F0-\u06F9]/g, (d) => String("۰۱۲۳۴۵۶۷۸۹".indexOf(d))).replace(/[۰-۹]/g, (d) => DIGITS[d] || d);
+  return out.replace(/\s+/g, " ");
+}
+function evalQuestion(q: Row, answer: any): { isCorrect: boolean; score: number } {
+  const nu = normalizeStr(answer);
+  const na = normalizeStr(q.answer || "");
+  let ok = !!nu && nu === na;
+  if (!ok && (q.type === "short_answer" || q.type === "fill_blank") && na !== "") {
+    for (const alt of na.split(/[،,]/)) if (alt.trim() === nu && nu !== "") { ok = true; break; }
+  }
+  const pts = Number(q.points || 1);
+  return { isCorrect: ok, score: ok ? pts : 0 };
+}
+function stripQuestions(ex: any): any {
+  if (!ex || typeof ex !== "object") return null;
+  const out = { ...ex };
+  out.questions = (ex.questions || []).map((q: Row) => {
+    const qq = { ...q };
+    delete qq.answer; delete qq.explanation;
+    return qq;
+  });
+  return out;
+}
+function maskQuestions(ex: Row): Row {
+  const out = { ...ex };
+  out.questions = (ex.questions || []).map((q: Row) => {
+    const qq: Row = {};
+    for (const k of Object.keys(q)) if (k !== "answer" && k !== "explanation") qq[k] = q[k];
+    return qq;
+  });
+  return out;
+}
+function findLesson(ct: Row[], lessonId: string): [number, number, Row, Row] | null {
+  for (let ci = 0; ci < ct.length; ci++) {
+    for (let li = 0; li < (ct[ci].lessons || []).length; li++) {
+      const l = ct[ci].lessons[li];
+      if (l.id === lessonId) return [ci, li, ct[ci], l];
+    }
+  }
+  return null;
+}
+function allQuestions(ct: Row[]): Record<string, Row> {
+  const m: Record<string, Row> = {};
+  for (const s of ct) {
+    for (const q of ((s.exercise || {}).questions || [])) if (q.id) m[q.id] = q;
+    for (const l of s.lessons || []) {
+      for (const q of ((l.exercise || {}).questions || [])) if (q.id) m[q.id] = q;
+    }
+  }
+  return m;
+}
+const userSubs = async (userId: string): Promise<Row[]> => ((await pelGet("submissions")) as Row[]).filter((s) => s.userId === userId);
+const userResults = async (userId: string): Promise<Row[]> => ((await pelGet("examResults")) as Row[]).filter((r) => r.userId === userId);
+
+function normPath(p: any): string {
+  let s = String(p || "");
+  const i = s.indexOf("#");
+  if (i !== -1) s = s.slice(0, i);
+  return "/" + s.replace(/^\/+|\/+$/g, "");
+}
+// (filterCommentsSync / commentStatsSync / paperUnlocked / build_report پایین‌تر)
+function commentStatsSync(allc: Row[], pagePath: string): Row {
+  const norm = normPath(pagePath);
+  let count = 0, likes = 0, rSum = 0, rN = 0;
+  for (const c of allc) {
+    if (normPath(c.pagePath) !== norm) continue;
+    count++; likes += Number(c.likes || 0);
+    if (!pempty(c.rating)) { rSum += Number(c.rating); rN++; }
+  }
+  return { count, averageRating: rN ? Math.floor((rSum / rN) * 10 + 0.5) / 10 : 5.0, totalLikes: likes };
+}
+function filterCommentsSync(allc: Row[], pagePath: string, sort: string, me: Row | null): Row[] {
+  const norm = normPath(pagePath);
+  const out: Row[] = [];
+  for (const c of allc) {
+    if (normPath(c.pagePath) !== norm) continue;
+    const cc = { ...c };
+    if (me) cc.canModerate = me.role === "admin" || me.role === "teacher";
+    out.push(cc);
+  }
+  if (sort === "top") out.sort((a, b) => -(Number(a.likes || 0) + Number(a.rating || 0)) + (Number(b.likes || 0) + Number(b.rating || 0)));
+  else out.sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+  return out;
+}
+function paperUnlocked(p: Row, me: Row | null, purchases: Row[]): boolean {
+  const price = Number(p.price || 0);
+  if (price === 0) return true;
+  if (!me) return false;
+  if (me.role === "admin") return true;
+  if (p.authorId === me.id) return true;
+  return purchases.some((pur) => pur.userId === me.id && pur.paperId === p.id);
+}
+
+export async function buildReport(u: Row | null): Promise<Row | null> {
+  if (!u) return null;
+  const ct = (await pelGet("content")) as Row[];
+  const subs = await userSubs(u.id);
+  const results = await userResults(u.id);
+  const gid = u.gradeId || "g1";
+  const grade = gradesMeta().find((g) => g.id === gid) || null;
+  const subjectReports: Row[] = [];
+  for (const s of ct) {
+    if (s.gradeId !== gid) continue;
+    const qids: Record<string, boolean> = {};
+    for (const l of s.lessons || []) for (const q of ((l.exercise || {}).questions || [])) qids[q.id] = true;
+    for (const q of ((s.exercise || {}).questions || [])) qids[q.id] = true;
+    const answered = subs.filter((sub) => qids[sub.questionId]);
+    const correctN = answered.filter((sub) => sub.isCorrect).length;
+    const accuracy = answered.length ? pround((correctN / answered.length) * 100) : 0;
+    let doneN = 0;
+    for (const d of (u.completedLessonIds || [])) for (const l of s.lessons || []) if (l.id === d) doneN++;
+    const sExams = results.filter((r) => r.subjectId === s.id);
+    const exAvg = sExams.length ? pround(sExams.reduce((a, r) => a + Number(r.percentage || 0), 0) / sExams.length) : accuracy;
+    const combined = sExams.length ? pround((accuracy + exAvg) / 2) : accuracy;
+    const des = combined >= 85 ? "خیلی خوب" : combined >= 70 ? "خوب" : combined >= 50 ? "قابل قبول" : "نیاز به تلاش بیشتر";
+    let fb = "تمرین مستمر و مرور مفاهیم به تثبیت یادگیری کمک خواهد کرد.";
+    if (des === "خیلی خوب") fb = "تسلط عالی بر کلیه مفاهیم، خلاقیت و درک عمیق در پاسخ‌گویی به تمارین.";
+    else if (des === "خوب") fb = "عملکرد بسیار خوب و منظم، با کمی تمرین بیشتر به سطح عالی می‌رسد.";
+    else if (des === "قابل قبول") fb = "مفاهیم پایه را فرا گرفته است؛ توصیه می‌شود تمارین تکمیلی حل شود.";
+    const strengths: string[] = [];
+    const needs: string[] = [];
+    const totalLessons = (s.lessons || []).length;
+    if (accuracy >= 80) strengths.push("دقت بالا در تمرین‌های تعاملی");
+    if (doneN >= Math.ceil(Math.max(1, totalLessons) / 2)) strengths.push("پیشرفت منظم در جلسات درس");
+    if (sExams.some((e2) => Number(e2.percentage || 0) >= 85)) strengths.push("کسب نتیجه درخشان در آزمون‌ها");
+    if (accuracy < 60 && answered.length) needs.push("مرور مجدد بخش واژگان و مسائل کلیدی");
+    if (doneN < Math.ceil(Math.max(1, totalLessons) / 3)) needs.push("افزایش ساعات مطالعه و مشاهده دروس");
+    if (!strengths.length) strengths.push("انگیزه و اشتیاق به یادگیری");
+    subjectReports.push({
+      subjectId: s.id, subjectName: s.name, subjectIcon: s.icon, gradeId: gid,
+      gradeName: grade ? grade.name : null, totalLessons, completedLessons: doneN,
+      totalQuestions: Object.keys(qids).length, answeredQuestions: answered.length, correctAnswers: correctN,
+      accuracyRate: accuracy, examsTaken: sExams.length, avgExamScore: exAvg,
+      descriptiveGrade: des, teacherFeedback: fb, strengths, needsPractice: needs,
+    });
+  }
+  const totalA = subs.length;
+  const totalC = subs.filter((s) => s.isCorrect).length;
+  const overall = totalA ? pround((totalC / totalA) * 100) : 100;
+  const overallDes = overall >= 85 ? "خیلی خوب" : overall >= 70 ? "خوب" : overall >= 50 ? "قابل قبول" : "نیاز به تلاش بیشتر";
+  const passed = results.filter((r) => r.passed).length;
+  const recent = results.slice(0, 5).map((r) => ({ id: r.id, examTitle: r.examTitle, score: r.score, totalScore: r.totalScore, percentage: r.percentage, descriptiveGrade: r.descriptiveGrade, submittedAt: r.submittedAt }));
+  return {
+    student: { id: u.id, fullName: u.fullName, avatar: u.avatar || "🦊", email: u.email, gradeName: grade ? grade.name : null },
+    issueDate: new Date().toISOString().slice(0, 10).replace(/-/g, "/"),
+    overallScore: overall, overallDescriptive: overallDes,
+    totalStudyHoursApprox: Math.max(1, pround((Number(u.xp || 0) + 50) / 60)),
+    totalAnswered: totalA, totalCorrect: totalC, totalExamsTaken: results.length, passedExamsCount: passed,
+    subjects: subjectReports, recentExams: recent.reverse(),
+    principalNote: overallDes === "خیلی خوب" ? "با افتخار و خشنودی، پیشرفت و تلاش مستمر شما در تمامی دروس شایسته تقدیر و تحسین است." : "با استمرار در تمرین و مرور درس‌ها، شاهد درخشش روزافزون شما خواهیم بود.",
+  };
+}
+
+// ==================== روتر اصلی (پورت route() پایتون) ====================
+export async function pelHandle(
+  method: string, P: string, Q: Record<string, string>,
+  B: Record<string, any>, F: Record<string, any>
+): Promise<PelResp> {
+  const M = method.toUpperCase();
+  const authorization = Q.__auth || "";
+  const me = await parseToken(authorization);
+  const need = (roles?: string | string[]): PelResp | null => {
+    if (!me) return [401, { error: "برای دسترسی به این بخش ابتدا وارد شوید." }];
+    if (roles) {
+      const list = Array.isArray(roles) ? roles : [roles];
+      if (list.indexOf(me.role) < 0) return [403, { error: "شما اجازه دسترسی به این بخش را ندارید." }];
+    }
+    return null;
+  };
+  const content = async (): Promise<Row[]> => (await pelGet("content")) as Row[];
+  const putContent = async (ct: Row[]): Promise<void> => { await pelPut("content", ct); };
+
+  // ---------- Auth ----------
+  if (P === "/auth/register" && M === "POST") {
+    const email = String(B.email || "").trim().toLowerCase();
+    const password = String(B.password || "");
+    const fullName = String(B.fullName || "").trim();
+    if (!fullName) return [400, { error: "نام و نام خانوادگی الزامی است." }];
+    if (!validEmail(email)) return [400, { error: "ایمیل معتبر نیست." }];
+    if (password.length < 6) return [400, { error: "رمز عبور باید حداقل ۶ کاراکتر باشد." }];
+    const users = (await pelGet("users")) as Row[];
+    if (users.some((u) => u.email === email)) return [409, { error: "کاربری با این ایمیل قبلاً ثبت شده است." }];
+    const role = B.role === "teacher" ? "teacher" : B.role === "parent" ? "parent" : "student";
+    if (B.role === "admin" || B.role === "teacher") return [403, { error: "ثبت‌نام مدیر یا معلم از این بخش مجاز نیست." }];
+    const avatars: Record<string, string> = { student: "🦁", teacher: "👩‍🏫", parent: "👨‍👩‍👧", admin: "👑" };
+    const u: Row = {
+      id: uid("u"), email, fullName, passwordHash: await hashPw(password), role,
+      gradeId: B.gradeId || "g1", avatar: avatars[role], xp: 0, coins: 0, streak: 1,
+      lastActiveDate: today(), completedLessonIds: [], unlockedBadges: [], createdAt: nowIso(),
+    };
+    users.push(u);
+    await pelPut("users", users);
+    return [201, { token: await makeToken(u), user: toPublic(u), next: "/" }];
+  }
+  if (P === "/auth/login" && M === "POST") {
+    const email = String(B.email || "").trim().toLowerCase();
+    const password = String(B.password || "");
+    const users = (await pelGet("users")) as Row[];
+    const u = users.find((x) => x.email === email);
+    if (!u || !(await checkPw(password, u.passwordHash))) return [401, { error: "ایمیل یا رمز عبور نادرست است." }];
+    return [200, { token: await makeToken(u), user: toPublic(u), next: u.role === "admin" ? "/admin" : u.role === "teacher" ? "/tc" : "/" }];
+  }
+  if (P === "/auth/logout" && M === "POST") return [200, { message: "با موفقیت خارج شدید." }];
+  if (P === "/auth/refresh" && M === "POST") {
+    const e = need(); if (e) return e;
+    return [200, { token: await makeToken(me as Row) }];
+  }
+  if (P === "/auth/me" && M === "GET") {
+    const e = need(); if (e) return e;
+    return [200, { user: toPublic(me as Row) }];
+  }
+
+  // ---------- Grades / Lessons ----------
+  if (P === "/grades") return [200, { grades: gradesMeta() }];
+  if (P.startsWith("/grades/subject/")) {
+    const id = P.slice("/grades/subject/".length);
+    for (const s of await content()) if (s.id === id) return [200, { subject: s }];
+    return [404, { error: "درس یافت نشد." }];
+  }
+  if (P === "/grades/" + (P.split("/")[2] || "") && P.split("/").length === 3 && P.split("/")[2]) {
+    const gid = P.split("/")[2];
+    const g = gradesMeta().find((x) => x.id === gid);
+    if (!g) return [404, { error: "پایه تحصیلی یافت نشد." }];
+    return [200, { grade: g, subjects: (await content()).filter((s) => s.gradeId === gid) }];
+  }
+  if (P === "/lessons" || P.startsWith("/lessons/")) {
+    let lid: string | null = null;
+    let isEx = false;
+    let m = /^\/lessons\/exercise\/(.+)$/.exec(P);
+    if (m) { isEx = true; lid = m[1]; }
+    else {
+      m = /^\/lessons\/([^/]+)$/.exec(P);
+      if (m) lid = m[1];
+    }
+    if (lid !== null) {
+      const e = need(); if (e) return e;
+      for (const s of await content()) {
+        for (const l of s.lessons || []) {
+          if (l.id === lid) {
+            if (isEx) {
+              if (!("exercise" in l)) return [404, { error: "تمرینی یافت نشد." }];
+              return [200, { exercise: stripQuestions(l.exercise), lessonId: l.id, subjectId: s.id }];
+            }
+            const lesson = { ...l };
+            if ("exercise" in lesson) lesson.exercise = stripQuestions(lesson.exercise);
+            return [200, { lesson, subject: { id: s.id, name: s.name, icon: s.icon, gradeId: s.gradeId } }];
+          }
+        }
+      }
+      return [404, { error: "درس یافت نشد." }];
+    }
+  }
+
+  // ---------- Submissions ----------
+  if (P === "/submissions") {
+    const e = need(); if (e) return e;
+    if (M === "POST") {
+      const qid = String(B.questionId || "");
+      const qmap = allQuestions(await content());
+      if (!qmap[qid]) return [404, { error: "سؤال یافت نشد." }];
+      const question = qmap[qid];
+      const ev = evalQuestion(question, B.answer || "");
+      const subs = (await pelGet("submissions")) as Row[];
+      const sub: Row = { id: uid("sub"), userId: me!.id, questionId: qid, answer: B.answer || "", isCorrect: ev.isCorrect, score: ev.score, submittedAt: nowIso() };
+      let replaced = false;
+      for (let i = 0; i < subs.length; i++) {
+        if (subs[i].userId === me!.id && subs[i].questionId === qid) { subs[i] = sub; replaced = true; }
+      }
+      if (!replaced) subs.push(sub);
+      await pelPut("submissions", subs);
+      const pts = Number(question.points || 1);
+      const earnedXp = ev.isCorrect ? pts * 10 : 2;
+      const earnedCoins = ev.isCorrect ? Math.max(1, pts * 3) : 0;
+      const users = (await pelGet("users")) as Row[];
+      const ui = users.findIndex((u) => u.id === me!.id);
+      if (ui >= 0) {
+        const u = users[ui];
+        u.xp = Number(u.xp || 0) + earnedXp;
+        u.coins = Number(u.coins || 0) + earnedCoins;
+        touchStreak(u);
+        const mine = subs.filter((s) => s.userId === u.id);
+        u.__examResults = await userResults(u.id);
+        awardBadges(u, mine);
+        delete u.__examResults;
+        users[ui] = u;
+        await pelPut("users", users);
+      }
+      return [201, { isCorrect: ev.isCorrect, score: ev.score, correctAnswer: question.answer || "", explanation: question.explanation, earnedXp, earnedCoins, submission: sub, user: toPublic(users[ui >= 0 ? ui : 0] || (me as Row)) }];
+    }
+    return [200, { submissions: await userSubs(me!.id) }];
+  }
+
+  // ---------- Gamification ----------
+  if (P === "/gamification/me" && M === "GET") {
+    const e = need(); if (e) return e;
+    const subs = await userSubs(me!.id);
+    const results = await userResults(me!.id);
+    const unl = me!.unlockedBadges || [];
+    const bs = badges().map((b) => ({ ...b, isUnlocked: unl.indexOf(b.id) >= 0 }));
+    const t = today();
+    const tSubs = subs.filter((s) => String(s.submittedAt || "").startsWith(t)).length;
+    const tExams = results.filter((r) => String(r.submittedAt || "").startsWith(t) && r.passed).length;
+    const done = (me!.completedLessonIds || []).length;
+    const correct = subs.filter((s) => s.isCorrect).length;
+    const passed = results.filter((r) => r.passed).length;
+    return [200, {
+      user: toPublic(me as Row), badges: bs,
+      dailyMissions: [
+        { id: "mission-subs", title: "تمرین روزانه", description: "حل حداقل ۳ تمرین در سامانه", icon: "✍️", rewardXp: 30, rewardCoins: 15, current: tSubs, target: 3, completed: tSubs >= 3 },
+        { id: "mission-exam", title: "چالش آزمون", description: "شرکت در یک آزمون و کسب نمره قبولی", icon: "🎯", rewardXp: 60, rewardCoins: 30, current: tExams, target: 1, completed: tExams >= 1 },
+        { id: "mission-lesson", title: "یادگیری پویا", description: "مطالعه یک درس جدید", icon: "📖", rewardXp: 25, rewardCoins: 10, current: Math.min(1, done), target: 1, completed: done > 0 },
+      ],
+      stats: { totalAnswered: subs.length, totalCorrect: correct, totalExams: results.length, passedExams: passed },
+    }];
+  }
+  if (P === "/gamification/avatar" && M === "POST") {
+    const e = need(); if (e) return e;
+    const av = String(B.avatar || "🦊").slice(0, 8);
+    const users = (await pelGet("users")) as Row[];
+    const ui = users.findIndex((u) => u.id === me!.id);
+    if (ui >= 0) { users[ui].avatar = av; await pelPut("users", users); }
+    return [200, { user: toPublic({ ...(me as Row), avatar: av }) }];
+  }
+  if (P === "/gamification/complete-lesson" && M === "POST") {
+    const e = need(); if (e) return e;
+    const lid = String(B.lessonId || "");
+    if (!lid) return [400, { error: "شناسه درس ارسال نشده است." }];
+    const users = (await pelGet("users")) as Row[];
+    const ui = users.findIndex((u) => u.id === me!.id);
+    if (ui >= 0) {
+      const u = users[ui];
+      if (!Array.isArray(u.completedLessonIds)) u.completedLessonIds = [];
+      if (u.completedLessonIds.indexOf(lid) < 0) u.completedLessonIds.push(lid);
+      u.__examResults = await userResults(u.id);
+      awardBadges(u, await userSubs(u.id));
+      delete u.__examResults;
+      users[ui] = u;
+      await pelPut("users", users);
+      return [200, { user: toPublic(u) }];
+    }
+    return [200, { user: toPublic(me as Row) }];
+  }
+  if ((P === "/gamification/dictation-reward" || P === "/gamification/endless-math-reward" || P === "/gamification/endless-reward") && M === "POST") {
+    const e = need(); if (e) return e;
+    let xpE = 0, coinsE = 0, msg = "";
+    if (P === "/gamification/dictation-reward") {
+      const cc = Number(B.correctCount || 0);
+      const tc = Math.max(1, Number(B.totalCount || 1));
+      const perfect = cc === tc;
+      xpE = cc * 15 + (perfect ? 40 : 15);
+      coinsE = cc * 5 + (perfect ? 20 : 5);
+      msg = perfect ? "🌟 املای ۲۰ و بدون غلط! آفرین به این دقت!" : "👏 تلاش بسیار عالی در کارگاه املا!";
+    } else {
+      const n = Math.max(1, Number(B.correctCount || 1));
+      xpE = Math.min(15, n * 2);
+      coinsE = Math.min(6, n);
+      msg = "آفرین! " + n + " پاسخ درست 🎉";
+    }
+    const users = (await pelGet("users")) as Row[];
+    const ui = users.findIndex((u) => u.id === me!.id);
+    if (ui >= 0) {
+      const u = users[ui];
+      u.xp = Number(u.xp || 0) + xpE;
+      u.coins = Number(u.coins || 0) + coinsE;
+      u.__examResults = await userResults(u.id);
+      awardBadges(u, await userSubs(u.id));
+      delete u.__examResults;
+      users[ui] = u;
+      await pelPut("users", users);
+      return [200, { user: toPublic(u), xpEarned: xpE, coinsEarned: coinsE, message: msg }];
+    }
+    return [200, { user: toPublic(me as Row), xpEarned: xpE, coinsEarned: coinsE, message: msg }];
+  }
+  if (P === "/gamification/leaderboard" && M === "GET") {
+    const e = need(); if (e) return e;
+    const gid = Q.gradeId || null;
+    const rows = ((await pelGet("users")) as Row[]).filter((u) => u.role === "student" && (!gid || (u.gradeId || "g1") === gid));
+    rows.sort((a, b) => Number(b.xp || 0) - Number(a.xp || 0));
+    const entries = rows.slice(0, 50).map((u, i) => {
+      const lvl = calcLevel(Number(u.xp || 0));
+      const gname = (gradesMeta().find((g) => g.id === (u.gradeId || "g1")) || {}).name || null;
+      return { rank: i + 1, userId: u.id, fullName: u.fullName, avatar: u.avatar || "🦊", gradeName: gname, xp: Number(u.xp || 0), level: lvl.level, levelTitle: lvl.levelTitle, badgeCount: (u.unlockedBadges || []).length, isCurrentUser: u.id === me!.id };
+    });
+    return [200, { entries }];
+  }
+
+  // ---------- Exams ----------
+  if (P === "/exams" && M === "GET") {
+    const e = need(); if (e) return e;
+    const out: Row[] = [];
+    for (const ex of (await pelGet("exams")) as Row[]) {
+      if (!pempty(Q.gradeId) && ex.gradeId !== Q.gradeId) continue;
+      if (!pempty(Q.subjectId) && (ex.subjectId || "") !== Q.subjectId) continue;
+      let exx: Row = { ...ex };
+      if (me!.role !== "teacher" && me!.role !== "admin") exx = maskQuestions(exx);
+      out.push(exx);
+    }
+    return [200, { exams: out }];
+  }
+  if (P === "/exams" && M === "POST") {
+    const e = need(["teacher", "admin"]); if (e) return e;
+    if (pempty(B.title) || pempty(B.questions)) return [400, { error: "عنوان و سؤالات الزامی است." }];
+    const qs = (B.questions as Row[]).map((q) => {
+      const qq = { ...q };
+      if (pempty(qq.id)) qq.id = uid("q");
+      if (qq.points == null) qq.points = 1;
+      return qq;
+    });
+    const ex: Row = {
+      id: uid("exam"), title: B.title, description: B.description || "",
+      gradeId: B.gradeId, subjectId: B.subjectId,
+      durationMinutes: Number(B.durationMinutes || 15), passingScore: Number(B.passingScore || 60),
+      createdBy: me!.id, createdAt: nowIso(), questions: qs,
+    };
+    const exams = (await pelGet("exams")) as Row[];
+    exams.push(ex);
+    await pelPut("exams", exams);
+    await audit(me, "EXAM_CREATE", "exam", ex.id, "ساخت آزمون «" + ex.title + "»");
+    return [201, { exam: ex }];
+  }
+  let m = /^\/exams\/([^/]+)\/submit$/.exec(P);
+  if (m && M === "POST") {
+    const e = need(); if (e) return e;
+    const exam = ((await pelGet("exams")) as Row[]).find((ex) => ex.id === m![1]);
+    if (!exam) return [404, { error: "آزمون یافت نشد." }];
+    const answers = (B.answers && typeof B.answers === "object") ? B.answers : {};
+    let total = 0, earned = 0;
+    const details: Row[] = [];
+    for (const q of exam.questions || []) {
+      const given = answers[q.id] || "";
+      const ev = evalQuestion(q, given);
+      total += Number(q.points || 1);
+      earned += ev.score;
+      details.push({ questionId: q.id, prompt: q.prompt, type: q.type, givenAnswer: given, correctAnswer: q.answer || "", explanation: q.explanation, isCorrect: ev.isCorrect, points: q.points || 1 });
+    }
+    const pct = total > 0 ? pround((earned / total) * 100) : 0;
+    const passing = Number(exam.passingScore || 60);
+    const passed = pct >= passing;
+    const des = pct >= 85 ? "خیلی خوب" : pct >= 70 ? "خوب" : pct >= 50 ? "قابل قبول" : "نیاز به تلاش بیشتر";
+    const xpEarned = earned * 10 + (passed ? 50 : 10) + (pct === 100 ? 50 : 0);
+    const coinsEarned = pround(earned * 3) + (passed ? 20 : 5);
+    const result: Row = {
+      id: uid("res"), examId: exam.id, examTitle: exam.title, gradeId: exam.gradeId, subjectId: exam.subjectId,
+      userId: me!.id, userName: me!.fullName, userAvatar: me!.avatar || "🦊",
+      score: earned, totalScore: total, percentage: pct, descriptiveGrade: des, passed,
+      timeSpentSeconds: Number(B.timeSpentSeconds || 0), details, submittedAt: nowIso(),
+      xpEarned, coinsEarned,
+    };
+    const results = (await pelGet("examResults")) as Row[];
+    results.push(result);
+    await pelPut("examResults", results);
+    const users = (await pelGet("users")) as Row[];
+    const ui = users.findIndex((u) => u.id === me!.id);
+    if (ui >= 0) {
+      const u = users[ui];
+      u.xp = Number(u.xp || 0) + xpEarned;
+      u.coins = Number(u.coins || 0) + coinsEarned;
+      touchStreak(u);
+      u.__examResults = await userResults(u.id);
+      awardBadges(u, await userSubs(u.id));
+      delete u.__examResults;
+      users[ui] = u;
+      await pelPut("users", users);
+    }
+    return [201, { result }];
+  }
+  m = /^\/exams\/([^/]+)\/my-results$/.exec(P);
+  if (m && M === "GET") {
+    const e = need(); if (e) return e;
+    return [200, { results: (await userResults(me!.id)).filter((r) => r.examId === m![1]) }];
+  }
+  m = /^\/exams\/([^/]+)$/.exec(P);
+  if (m) {
+    if (M === "GET") {
+      const e = need(); if (e) return e;
+      for (const ex of (await pelGet("exams")) as Row[]) {
+        if (ex.id === m![1]) {
+          let exx: Row = { ...ex };
+          if (me!.role !== "teacher" && me!.role !== "admin") exx = maskQuestions(exx);
+          return [200, { exam: exx }];
+        }
+      }
+      return [404, { error: "آزمون یافت نشد." }];
+    }
+    const e = need(["teacher", "admin"]); if (e) return e;
+    const exams = (await pelGet("exams")) as Row[];
+    const idx = exams.findIndex((ex) => ex.id === m![1]);
+    if (M === "PUT") {
+      if (idx < 0) return [404, { error: "آزمون یافت نشد." }];
+      const ex = { ...exams[idx] };
+      for (const k of ["title", "description", "gradeId", "subjectId", "durationMinutes", "passingScore"]) if (k in B) ex[k] = B[k];
+      if (!pempty(B.questions)) {
+        ex.questions = (B.questions as Row[]).map((q) => {
+          const qq = { ...q };
+          if (pempty(qq.id)) qq.id = uid("q");
+          if (qq.points == null) qq.points = 1;
+          return qq;
+        });
+      }
+      exams[idx] = ex;
+      await pelPut("exams", exams);
+      return [200, { exam: ex }];
+    }
+    if (M === "DELETE") {
+      if (idx < 0) return [404, { error: "آزمون یافت نشد." }];
+      exams.splice(idx, 1);
+      await pelPut("exams", exams);
+      return [200, { ok: true }];
+    }
+  }
+
+  // ---------- Report Card ----------
+  m = /^\/report-card\/student\/([^/]+)$/.exec(P);
+  if (P === "/report-card/me" || m) {
+    let target: Row | null = me;
+    if (m) {
+      const e = need(["teacher", "admin"]); if (e) return e;
+      target = ((await pelGet("users")) as Row[]).find((u) => u.id === m![1]) || null;
+      if (!target) return [404, { error: "کاربر یافت نشد." }];
+    } else {
+      const e = need(); if (e) return e;
+    }
+    const rc = await buildReport(target);
+    if (!rc) return [404, { error: "اطلاعات کارنامه یافت نشد." }];
+    return [200, { reportCard: rc }];
+  }
+
+  // ---------- Comments ----------
+  if (P === "/comments" && M === "GET") {
+    const allc = (await pelGet("comments")) as Row[];
+    return [200, { comments: filterCommentsSync(allc, Q.pagePath || "/", Q.sort || "newest", me), stats: commentStatsSync(allc, Q.pagePath || "/") }];
+  }
+  if (P === "/comments/recent" && M === "GET") {
+    const limit = Math.min(50, Number(Q.limit || 10));
+    const allc = (await pelGet("comments")) as Row[];
+    return [200, { comments: allc.slice(-limit).reverse() }];
+  }
+  if (P === "/comments" && M === "POST") {
+    const pagePath = String(B.pagePath || "");
+    const txt = String(B.content || "").trim();
+    if (!pagePath) return [400, { error: "آدرس صفحه الزامی است." }];
+    if (txt.length < 2) return [400, { error: "متن دیدگاه باید حداقل شامل ۲ حرف باشد." }];
+    let authorName = String(B.authorName || "").trim();
+    let authorAvatar = String(B.authorAvatar || "").trim();
+    let authorRole = B.authorRole || "guest";
+    let userId = null, userGrade = null;
+    if (me) {
+      authorName = me.fullName; authorAvatar = me.avatar || "🦊"; authorRole = me.role; userId = me.id; userGrade = me.gradeId;
+    } else {
+      authorName = authorName || "کاربر مهمان";
+      authorAvatar = authorAvatar || "👤";
+      if (["student", "teacher", "parent", "guest"].indexOf(authorRole) < 0) authorRole = "guest";
+    }
+    const c: Row = {
+      id: uid("cmt"), pagePath, pageTitle: B.pageTitle ? String(B.pageTitle).slice(0, 120) : null,
+      authorName, authorAvatar, authorRole, userId, userGrade, content: txt,
+      rating: !pempty(B.rating) ? Number(B.rating) : null, likes: 0, likedBy: [], replies: [], createdAt: nowIso(),
+    };
+    const allc = (await pelGet("comments")) as Row[];
+    allc.push(c);
+    await pelPut("comments", allc);
+    return [201, { comment: c, message: "دیدگاه شما با موفقیت ثبت شد." }];
+  }
+  m = /^\/comments\/([^/]+)\/like$/.exec(P);
+  if (m && M === "POST") {
+    const clientKey = String(B.clientKey || (me ? me.id : "anon"));
+    const allc = (await pelGet("comments")) as Row[];
+    for (let i = 0; i < allc.length; i++) {
+      const c = allc[i];
+      if (c.id === m![1]) {
+        if (!Array.isArray(c.likedBy)) c.likedBy = [];
+        let already: boolean;
+        if (c.likedBy.indexOf(clientKey) >= 0) {
+          c.likedBy = c.likedBy.filter((k: string) => k !== clientKey);
+          c.likes = Math.max(0, Number(c.likes || 0) - 1);
+          already = false;
+        } else {
+          c.likedBy.push(clientKey);
+          c.likes = Number(c.likes || 0) + 1;
+          already = true;
+        }
+        allc[i] = c;
+        await pelPut("comments", allc);
+        return [200, { likes: Number(c.likes), alreadyLiked: already }];
+      }
+    }
+    return [404, { error: "دیدگاه یافت نشد." }];
+  }
+  m = /^\/comments\/([^/]+)\/reply$/.exec(P);
+  if (m && M === "POST") {
+    const txt = String(B.content || "").trim();
+    if (txt.length < 2) return [400, { error: "متن پاسخ باید حداقل شامل ۲ حرف باشد." }];
+    const reply: Row = {
+      id: uid("rep"), authorName: me ? me.fullName : (B.authorName || "کاربر مهمان"),
+      authorAvatar: (me ? me.avatar : null) || "🌟", authorRole: me ? me.role : "guest",
+      userId: me ? me.id : null, userGrade: me ? me.gradeId : null,
+      content: txt, likes: 0, likedBy: [], createdAt: nowIso(),
+    };
+    const allc = (await pelGet("comments")) as Row[];
+    for (let i = 0; i < allc.length; i++) {
+      const c = allc[i];
+      if (c.id === m![1]) {
+        if (!Array.isArray(c.replies)) c.replies = [];
+        c.replies.push(reply);
+        allc[i] = c;
+        await pelPut("comments", allc);
+        return [201, { reply, message: "پاسخ شما با موفقیت ثبت شد." }];
+      }
+    }
+    return [404, { error: "دیدگاه یافت نشد." }];
+  }
+  m = /^\/comments\/([^/]+)\/reply\/([^/]+)\/like$/.exec(P);
+  if (m && M === "POST") {
+    const allc = (await pelGet("comments")) as Row[];
+    for (let i = 0; i < allc.length; i++) {
+      const c = allc[i];
+      if (c.id === m![1]) {
+        for (let j = 0; j < (c.replies || []).length; j++) {
+          if (c.replies[j].id === m![2]) {
+            c.replies[j].likes = Number(c.replies[j].likes || 0) + 1;
+            allc[i] = c;
+            await pelPut("comments", allc);
+            return [200, { likes: c.replies[j].likes }];
+          }
+        }
+        return [404, { error: "پاسخ یافت نشد." }];
+      }
+    }
+    return [404, { error: "دیدگاه یافت نشد." }];
+  }
+
+  // ---------- Marketplace ----------
+  if (P === "/marketplace/papers" && M === "GET") {
+    const purchases = (await pelGet("purchases")) as Row[];
+    const out: Row[] = [];
+    for (const p of (await pelGet("papers")) as Row[]) {
+      if (!pempty(Q.gradeId) && p.gradeId !== Q.gradeId) continue;
+      if (!pempty(Q.subjectId) && (p.subjectId || "") !== Q.subjectId) continue;
+      if (!pempty(Q.term) && (p.term || "") !== Q.term) continue;
+      const pp = { ...p, isPurchased: paperUnlocked(p, me, purchases) };
+      delete pp.questions;
+      out.push(pp);
+    }
+    return [200, { papers: out, total: out.length }];
+  }
+  if (P === "/marketplace/papers" && M === "POST") {
+    const e = need(["teacher", "admin"]); if (e) return e;
+    if (pempty(B.title)) return [400, { error: "عنوان الزامی است." }];
+    const p: Row = { id: uid("paper"), authorId: me!.id, authorName: me!.fullName, createdAt: nowIso(), ...B };
+    if (!pempty(B.questions)) {
+      p.questions = (B.questions as Row[]).map((q) => {
+        const qq = { ...q };
+        if (pempty(qq.id)) qq.id = uid("q");
+        return qq;
+      });
+    }
+    const papers = (await pelGet("papers")) as Row[];
+    papers.push(p);
+    await pelPut("papers", papers);
+    return [201, { paper: p, message: "نمونه سوال با موفقیت ساخته شد." }];
+  }
+  m = /^\/marketplace\/papers\/([^/]+)\/purchase$/.exec(P);
+  if (m && M === "POST") {
+    const e = need(); if (e) return e;
+    const method = B.paymentMethod || "coins";
+    const papers = (await pelGet("papers")) as Row[];
+    const paper = papers.find((x) => x.id === m![1]);
+    if (!paper) return [404, { error: "نمونه سوال یافت نشد." }];
+    const price = Number(paper.price || 0);
+    if (price > 0) {
+      if (method !== "coins") return [400, { error: "درگاه پرداخت در این نسخه فعال نیست؛ خرید فقط با سکه ممکن است." }];
+      const cost = !pempty(paper.coinsPrice) ? Number(paper.coinsPrice) : Math.ceil(price / 250);
+      if (Number(me!.coins || 0) < cost) return [400, { error: "سکه‌های شما کافی نیست. تمرین حل کنید و سکه کسب کنید!" }];
+      const users = (await pelGet("users")) as Row[];
+      const ui = users.findIndex((u) => u.id === me!.id);
+      if (ui >= 0) { users[ui].coins = Number(users[ui].coins || 0) - cost; await pelPut("users", users); }
+    }
+    const purchases = (await pelGet("purchases")) as Row[];
+    const purchase: Row = { id: uid("pur"), userId: me!.id, userName: me!.fullName, paperId: paper.id, paperTitle: paper.title, price, method, createdAt: nowIso() };
+    purchases.push(purchase);
+    await pelPut("purchases", purchases);
+    return [200, { ok: true, message: "خرید نمونه سوال با موفقیت انجام شد و فایل در دسترس شما قرار گرفت.", purchase, wallet: { balance: 0, coins: Number(me!.coins || 0) }, paper: { ...paper, isPurchased: true } }];
+  }
+  m = /^\/marketplace\/papers\/([^/]+)$/.exec(P);
+  if (m) {
+    const papers = (await pelGet("papers")) as Row[];
+    const idx = papers.findIndex((x) => x.id === m![1]);
+    if (idx >= 0) {
+      const p = papers[idx];
+      if (M === "DELETE") {
+        const e = need(); if (e) return e;
+        if (me!.role !== "admin" && (p.authorId || "") !== me!.id) return [403, { error: "فقط مؤلف یا مدیر می‌تواند حذف کند." }];
+        papers.splice(idx, 1);
+        await pelPut("papers", papers);
+        return [200, { ok: true, message: "نمونه سوال با موفقیت حذف گردید." }];
+      }
+      const purchases = (await pelGet("purchases")) as Row[];
+      const pp = { ...p };
+      if (paperUnlocked(p, me, purchases)) {
+        pp.isPurchased = true;
+        return [200, { paper: pp }];
+      }
+      pp.questions = (p.questions || []).map((q: Row, i: number) => ({
+        id: q.id, type: q.type, prompt: q.prompt, options: q.options, points: q.points,
+        answer: i === 0 ? (q.answer || "") : "🔒 پاسخ بعد از خرید و دریافت آزمون در دسترس است",
+        explanation: i === 0 && q.explanation ? q.explanation : null,
+      }));
+      pp.isPurchased = false;
+      return [200, { paper: pp }];
+    }
+    return [404, { error: "نمونه سوال مورد نظر یافت نشد." }];
+  }
+  if (P === "/marketplace/wallet" && M === "GET") {
+    const e = need(); if (e) return e;
+    const tx = ((await pelGet("purchases")) as Row[]).filter((p) => p.userId === me!.id).map((p) => ({ type: "purchase", amount: p.price, createdAt: p.createdAt, desc: p.paperTitle }));
+    return [200, { wallet: { balance: 0, coins: Number(me!.coins || 0) }, transactions: tx }];
+  }
+  if (P === "/marketplace/wallet/deposit" && M === "POST") return [400, { error: "درگاه پرداخت در این نسخه غیرفعال است. برای خرید از سکه استفاده کنید." }];
+  if (P === "/marketplace/my-purchases" && M === "GET") {
+    const e = need(); if (e) return e;
+    const owned = new Set(((await pelGet("purchases")) as Row[]).filter((p) => p.userId === me!.id).map((p) => p.paperId));
+    const out = ((await pelGet("papers")) as Row[]).filter((p) => owned.has(p.id)).map((p) => ({ ...p, isPurchased: true }));
+    return [200, { papers: out }];
+  }
+  if (P === "/marketplace/my-sales" && M === "GET") {
+    const e = need(["teacher", "admin"]); if (e) return e;
+    const mine = ((await pelGet("papers")) as Row[]).filter((p) => p.authorId === me!.id);
+    let rev = 0;
+    const sales: Row[] = [];
+    for (const pur of (await pelGet("purchases")) as Row[]) {
+      for (const mp of mine) if (pur.paperId === mp.id) { rev += Number(pur.price || 0); sales.push(pur); }
+    }
+    return [200, { papers: mine, revenue: rev, sales }];
+  }
+
+  // ---------- Teacher Panel ----------
+  if (P === "/teacher/overview" && M === "GET") {
+    const e = need(["teacher", "admin"]); if (e) return e;
+    const ct = await content();
+    const users = (await pelGet("users")) as Row[];
+    const students = users.filter((u) => u.role === "student").length;
+    const allResults = (await pelGet("examResults")) as Row[];
+    const result: Row[] = [];
+    let allSubjects = 0;
+    for (const g of gradesMeta()) {
+      const subs: Row[] = [];
+      for (const s of ct) {
+        if (s.gradeId !== g.id) continue;
+        let q = 0;
+        const ls: Row[] = [];
+        for (const l of s.lessons || []) {
+          q += ((l.exercise || {}).questions || []).length;
+          ls.push({ id: l.id, title: l.title, createdBy: l.createdBy, createdByName: l.createdByName, isOwnLesson: l.createdBy === me!.id });
+        }
+        q += ((s.exercise || {}).questions || []).length;
+        allSubjects++;
+        subs.push({ id: s.id, name: s.name, icon: s.icon, isOwnSubject: s.createdBy === me!.id, lessonCount: ls.length, questionCount: q, lessonsSummary: ls });
+      }
+      result.push({ ...g, subjects: subs });
+    }
+    return [200, { grades: result, stats: { totalStudents: students, totalSubjects: allSubjects, totalExamsTaken: allResults.length } }];
+  }
+  if (P === "/teacher/students" && M === "GET") {
+    const e = need(["teacher", "admin"]); if (e) return e;
+    const gmap: Record<string, string> = {};
+    for (const g of gradesMeta()) gmap[g.id] = g.name;
+    const out: Row[] = [];
+    for (const u of (await pelGet("users")) as Row[]) {
+      if (u.role !== "student") continue;
+      const subs = await userSubs(u.id);
+      const res = await userResults(u.id);
+      const correct = subs.filter((s) => s.isCorrect).length;
+      const answered = subs.length;
+      const avg = res.length ? pround(res.reduce((a, r) => a + Number(r.percentage || 0), 0) / res.length) : 0;
+      const pub = toPublic(u);
+      pub.gradeName = gmap[u.gradeId] || "پایه اول";
+      pub.answeredCount = answered;
+      pub.correctCount = correct;
+      pub.accuracy = answered ? pround((correct / answered) * 100) : 0;
+      pub.examsCount = res.length;
+      pub.avgExamScore = avg;
+      out.push(pub);
+    }
+    return [200, { students: out }];
+  }
+  if (P === "/teacher/exam-results" && M === "GET") {
+    const e = need(["teacher", "admin"]); if (e) return e;
+    return [200, { results: ((await pelGet("examResults")) as Row[]).slice().reverse() }];
+  }
+  if (P === "/teacher/subjects" && M === "POST") {
+    const e = need(["teacher", "admin"]); if (e) return e;
+    if (pempty(B.gradeId) || pempty(B.name)) return [400, { error: "پایه و نام درس الزامی است." }];
+    const s: Row = {
+      id: "own-" + Math.random().toString(16).slice(2, 10), gradeId: B.gradeId, name: B.name,
+      icon: B.icon || "📚", goals: B.goals || [], syllabus: B.syllabus || [], lessons: [],
+      createdBy: me!.id, createdByName: me!.email,
+    };
+    const ct = await content();
+    ct.push(s);
+    await putContent(ct);
+    await audit(me, "CONTENT_CREATE", "subject", s.id, "ایجاد درس «" + s.name + "»");
+    return [201, { subject: s }];
+  }
+  m = /^\/teacher\/subjects\/([^/]+)\/lessons$/.exec(P);
+  if (m && M === "POST") {
+    const e = need(["teacher", "admin"]); if (e) return e;
+    if (pempty(B.title)) return [400, { error: "عنوان جلسه الزامی است." }];
+    const ct = await content();
+    const idx = ct.findIndex((s) => s.id === m![1]);
+    if (idx < 0) return [404, { error: "درس یافت نشد." }];
+    const ls = Array.isArray(ct[idx].lessons) ? ct[idx].lessons : [];
+    const lesson: Row = {
+      id: "own-" + Math.random().toString(16).slice(2, 10), title: B.title, content: B.content || "",
+      sections: B.sections || [], sortOrder: ls.length + 1,
+      createdBy: me!.id, createdByName: me!.email, createdAt: nowIso(), updatedAt: nowIso(),
+    };
+    for (const k of ["concepts", "vocabulary", "opposites", "wordFamilies", "spelling", "keyNotes", "importantQuestions", "worksheets"]) if (k in B) lesson[k] = B[k];
+    ct[idx].lessons = ls.concat([lesson]);
+    await putContent(ct);
+    await audit(me, "CONTENT_CREATE", "lesson", lesson.id, "افزودن جلسه «" + lesson.title + "»");
+    return [201, { lesson }];
+  }
+  m = /^\/teacher\/subjects\/([^/]+)$/.exec(P);
+  if (m && (M === "GET" || M === "PATCH" || M === "POST")) {
+    const e = need(["teacher", "admin"]); if (e) return e;
+    const ct = await content();
+    const idx = ct.findIndex((s) => s.id === m![1]);
+    if (idx < 0) return [404, { error: "درس یافت نشد." }];
+    if (M === "GET") return [200, { subject: ct[idx] }];
+    if (M === "PATCH") {
+      if (me!.role !== "admin" && !pempty(ct[idx].createdBy) && ct[idx].createdBy !== me!.id) return [403, { error: "شما تنها مجاز به ویرایش دروسی هستید که خودتان ایجاد کرده‌اید." }];
+      for (const k of ["name", "icon", "goals", "syllabus"]) if (k in B) ct[idx][k] = B[k];
+      await putContent(ct);
+      return [200, { subject: ct[idx] }];
+    }
+    if (pempty(B.title)) return [400, { error: "عنوان جلسه الزامی است." }];
+    const lesson: Row = {
+      id: "own-" + Math.random().toString(16).slice(2, 10), title: B.title, content: B.content || "",
+      sections: [], sortOrder: (ct[idx].lessons || []).length + 1,
+      createdBy: me!.id, createdByName: me!.email, createdAt: nowIso(), updatedAt: nowIso(),
+    };
+    for (const k of ["concepts", "vocabulary", "opposites", "wordFamilies", "spelling"]) if (k in B) lesson[k] = B[k];
+    if (!Array.isArray(ct[idx].lessons)) ct[idx].lessons = [];
+    ct[idx].lessons.push(lesson);
+    await putContent(ct);
+    await audit(me, "CONTENT_CREATE", "lesson", lesson.id, "افزودن جلسه «" + lesson.title + "»");
+    return [201, { lesson }];
+  }
+  m = /^\/teacher\/lessons\/([^/]+)\/exercise$/.exec(P);
+  if (m && M === "POST") {
+    const e = need(["teacher", "admin"]); if (e) return e;
+    const ct = await content();
+    for (let i = 0; i < ct.length; i++) {
+      for (let j = 0; j < (ct[i].lessons || []).length; j++) {
+        if (ct[i].lessons[j].id === m![1]) {
+          const ex: Row = { id: "own-ex-" + Math.random().toString(16).slice(2, 10), lessonId: ct[i].lessons[j].id, title: B.title || "تمرین", instructions: B.instructions || "", questions: [], createdBy: me!.id };
+          ct[i].lessons[j].exercise = ex;
+          await putContent(ct);
+          return [201, { exercise: ex }];
+        }
+      }
+    }
+    return [404, { error: "آموزش یافت نشد." }];
+  }
+  m = /^\/teacher\/lessons\/([^/]+)$/.exec(P);
+  if (m && (M === "GET" || M === "PUT" || M === "PATCH" || M === "DELETE")) {
+    const e = need(["teacher", "admin"]); if (e) return e;
+    const ct = await content();
+    let si = -1, li = -1;
+    for (let i = 0; i < ct.length && si < 0; i++) {
+      for (let j = 0; j < (ct[i].lessons || []).length; j++) {
+        if (ct[i].lessons[j].id === m![1]) { si = i; li = j; break; }
+      }
+    }
+    if (si < 0) return [404, { error: "آموزش یافت نشد." }];
+    const found = ct[si].lessons[li];
+    if (M === "GET") return [200, { lesson: found }];
+    if (M === "PUT" || M === "PATCH") {
+      if (me!.role !== "admin" && !pempty(found.createdBy) && found.createdBy !== me!.id) return [403, { error: "شما مجاز به ویرایش محتوای ایجادشده توسط سایر معلمان یا مدیر نیستید." }];
+      const upd = { ...found };
+      for (const [k, v] of Object.entries(B)) if (k !== "id") upd[k] = v;
+      upd.updatedAt = nowIso();
+      ct[si].lessons[li] = upd;
+      await putContent(ct);
+      await audit(me, "CONTENT_UPDATE", "lesson", upd.id, "ویرایش جلسه «" + upd.title + "»");
+      return [200, { lesson: upd }];
+    }
+    if (me!.role !== "admin") return [403, { error: "حذف کامل محتوای آموزشی منحصراً در اختیار مدیر ارشد سامانه است." }];
+    ct[si].lessons.splice(li, 1);
+    await putContent(ct);
+    await audit(me, "CONTENT_DELETE", "lesson", m![1], "حذف جلسه آموزشی");
+    return [200, { ok: true, message: "محتوا با موفقیت توسط مدیر حذف گردید." }];
+  }
+  m = /^\/teacher\/exercises\/([^/]+)$/.exec(P);
+  if (m) {
+    const e = need(["teacher", "admin"]); if (e) return e;
+    const ct = await content();
+    for (let i = 0; i < ct.length; i++) {
+      const pool: [string, number | null, Row][] = [];
+      if (ct[i].exercise && typeof ct[i].exercise === "object") pool.push(["subject", null, ct[i].exercise]);
+      for (let j = 0; j < (ct[i].lessons || []).length; j++) if (ct[i].lessons[j].exercise && typeof ct[i].lessons[j].exercise === "object") pool.push(["lesson", j, ct[i].lessons[j].exercise]);
+      for (const [kind, lidx, ex] of pool) {
+        if (ex.id !== m![1]) continue;
+        if (kind === "lesson" && me!.role !== "admin" && !pempty((ct[i].lessons[lidx as number] || {}).createdBy) && ct[i].lessons[lidx as number].createdBy !== me!.id) return [403, { error: "فقط مؤلف یا مدیر می‌تواند تمرین را ویرایش کند." }];
+        if (M === "PUT" || M === "PATCH") {
+          const exx = { ...ex };
+          for (const k of ["title", "instructions"]) if (k in B) exx[k] = B[k];
+          if (Array.isArray(B.questions)) {
+            exx.questions = (B.questions as Row[]).map((q) => {
+              const qq = { ...q };
+              if (pempty(qq.id)) qq.id = uid("q");
+              if (qq.points == null) qq.points = 1;
+              return qq;
+            });
+          }
+          if (kind === "lesson") ct[i].lessons[lidx as number].exercise = exx;
+          else ct[i].exercise = exx;
+          await putContent(ct);
+          return [200, { exercise: exx }];
+        }
+        if (M === "DELETE") {
+          if (me!.role !== "admin") return [403, { error: "حذف تمرین منحصراً در اختیار مدیر ارشد سامانه است." }];
+          if (kind === "lesson") delete ct[i].lessons[lidx as number].exercise;
+          else delete ct[i].exercise;
+          await putContent(ct);
+          return [200, { ok: true }];
+        }
+      }
+    }
+    return [404, { error: "تمرین یافت نشد." }];
+  }
+
+  // ---------- Admin ----------
+  if (P === "/admin/stats" && M === "GET") {
+    const e = need("admin"); if (e) return e;
+    const users = (await pelGet("users")) as Row[];
+    const counts: Record<string, number> = { student: 0, teacher: 0, parent: 0, admin: 0 };
+    for (const u of users) if (counts[u.role] != null) counts[u.role]++;
+    const ct = await content();
+    let totalLessons = 0, totalWorksheets = 0;
+    for (const s of ct) {
+      const ls = s.lessons || [];
+      totalLessons += ls.length;
+      for (const l of ls) totalWorksheets += (l.worksheets || []).length;
+    }
+    const purchases = (await pelGet("purchases")) as Row[];
+    return [200, {
+      stats: {
+        totalUsers: users.length, studentsCount: counts.student, teachersCount: counts.teacher,
+        parentsCount: counts.parent, adminsCount: counts.admin, totalSubjects: ct.length,
+        totalLessons, totalWorksheets, totalExams: ((await pelGet("exams")) as Row[]).length,
+        totalSamplePapers: ((await pelGet("papers")) as Row[]).length,
+        totalMarketplacePurchases: purchases.length,
+        totalMarketplaceRevenue: purchases.reduce((a, p) => a + Number(p.price || 0), 0),
+        totalComments: ((await pelGet("comments")) as Row[]).length,
+      },
+    }];
+  }
+  if (P === "/admin/users" && M === "GET") {
+    const e = need("admin"); if (e) return e;
+    const q = Q.q || "", role = Q.role || "", gid = Q.gradeId || "";
+    const out = ((await pelGet("users")) as Row[])
+      .filter((u) => (!role || u.role === role) && (!gid || (u.gradeId || "") === gid))
+      .filter((u) => !q || (String(u.fullName || "") + " " + String(u.email || "")).toLowerCase().indexOf(q.toLowerCase()) >= 0)
+      .map((u) => toPublic(u));
+    return [200, { users: out, total: out.length }];
+  }
+  if (P === "/admin/users" && M === "POST") {
+    const e = need("admin"); if (e) return e;
+    const email = String(B.email || "").trim().toLowerCase();
+    if (!validEmail(email)) return [400, { error: "ایمیل معتبر نیست" }];
+    const users = (await pelGet("users")) as Row[];
+    if (users.some((u) => u.email === email)) return [409, { error: "کاربری با این نشانی ایمیل قبلاً ثبت شده است." }];
+    let role = B.role || "student";
+    if (["admin", "teacher", "student", "parent"].indexOf(role) < 0) role = "student";
+    const avatars: Record<string, string> = { admin: "👑", teacher: "👩‍🏫", parent: "👨‍👩‍👧", student: "🦁" };
+    const u: Row = {
+      id: uid("u"), email, fullName: B.fullName || email,
+      passwordHash: await hashPw(String(B.password || "123456")), role,
+      gradeId: B.gradeId || "g1", avatar: B.avatar || avatars[role],
+      xp: 0, coins: 0, streak: 1, lastActiveDate: today(),
+      completedLessonIds: [], unlockedBadges: [], createdAt: nowIso(),
+    };
+    users.push(u);
+    await pelPut("users", users);
+    await audit(me, "USER_CREATE", "user", u.id, "ساخت کاربر " + email + " با نقش " + role);
+    return [201, { user: toPublic(u) }];
+  }
+  m = /^\/admin\/users\/([^/]+)\/role$/.exec(P);
+  if (m && (M === "PATCH" || M === "PUT")) {
+    const e = need("admin"); if (e) return e;
+    const role = B.role || "";
+    if (["admin", "teacher", "student", "parent"].indexOf(role) < 0) return [400, { error: "نقش معتبر نیست." }];
+    const users = (await pelGet("users")) as Row[];
+    let found: Row | null = null;
+    for (let i = 0; i < users.length; i++) {
+      if (users[i].id === m![1]) { users[i].role = role; found = users[i]; }
+    }
+    if (!found) return [404, { error: "کاربر مورد نظر یافت نشد." }];
+    await pelPut("users", users);
+    await audit(me, "USER_ROLE_CHANGE", "user", found.id, "تغییر نقش " + found.email + " به " + role);
+    const names: Record<string, string> = { admin: "مدیر", teacher: "معلم", student: "دانش‌آموز", parent: "والدین" };
+    return [200, { user: toPublic(found), message: "نقش کاربر با موفقیت به «" + (names[role] || role) + "» تغییر یافت." }];
+  }
+  m = /^\/admin\/users\/([^/]+)$/.exec(P);
+  if (m && (M === "PATCH" || M === "PUT" || M === "DELETE")) {
+    const e = need("admin"); if (e) return e;
+    const users = (await pelGet("users")) as Row[];
+    const idx = users.findIndex((u) => u.id === m![1]);
+    if (idx < 0) return [404, { error: "کاربر مورد نظر یافت نشد." }];
+    if (M === "PATCH" || M === "PUT") {
+      const u = { ...users[idx] };
+      for (const k of ["fullName", "gradeId", "avatar"]) if (!pempty(B[k])) u[k] = B[k];
+      if (!pempty(B.email) && validEmail(String(B.email).trim().toLowerCase())) u.email = String(B.email).trim().toLowerCase();
+      if (!pempty(B.password)) u.passwordHash = await hashPw(String(B.password));
+      users[idx] = u;
+      await pelPut("users", users);
+      return [200, { user: toPublic(u) }];
+    }
+    if (users[idx].role === "admin" && users.filter((u) => u.role === "admin").length <= 1) return [400, { error: "حذف آخرین مدیر سامانه مجاز نیست." }];
+    users.splice(idx, 1);
+    await pelPut("users", users);
+    await audit(me, "USER_DELETE", "user", m![1], "حذف کاربر");
+    return [200, { ok: true, message: "کاربر با موفقیت حذف گردید." }];
+  }
+  if (P === "/admin/audit-logs" && M === "GET") {
+    const e = need("admin"); if (e) return e;
+    const limit = Number(Q.limit || 50);
+    return [200, { logs: ((await pelGet("auditLog")) as Row[]).slice(0, limit) }];
+  }
+  m = /^\/admin\/content\/lessons\/([^/]+)$/.exec(P);
+  if (m && M === "DELETE") {
+    const e = need("admin"); if (e) return e;
+    const ct = await content();
+    for (let i = 0; i < ct.length; i++) {
+      for (let j = 0; j < (ct[i].lessons || []).length; j++) {
+        if (ct[i].lessons[j].id === m![1]) {
+          ct[i].lessons.splice(j, 1);
+          await putContent(ct);
+          return [200, { ok: true, message: "جلسه آموزشی با موفقیت حذف گردید." }];
+        }
+      }
+    }
+    return [404, { error: "آموزش یافت نشد." }];
+  }
+  m = /^\/admin\/content\/subjects\/([^/]+)$/.exec(P);
+  if (m && M === "DELETE") {
+    const e = need("admin"); if (e) return e;
+    const ct = await content();
+    const out = ct.filter((s) => s.id !== m![1]);
+    if (out.length === ct.length) return [404, { error: "درس مورد نظر یافت نشد." }];
+    await putContent(out);
+    return [200, { ok: true, message: "کتاب درس با موفقیت حذف گردید." }];
+  }
+
+  // ---------- Audio ----------
+  if (P === "/audio/upload" && M === "POST") {
+    const e = need("admin"); if (e) return e;
+    const fl = F.audioFile;
+    if (!fl || !fl.bytes) return [400, { error: "لطفاً یک فایل صوتی معتبر انتخاب کنید." }];
+    const lid = String(B.lessonId || "");
+    if (!lid) return [400, { error: "شناسه درس (lessonId) الزامی است." }];
+    const ct = await content();
+    const loc = findLesson(ct, lid);
+    if (!loc) return [404, { error: "درس مورد نظر یافت نشد." }];
+    const [si, li] = loc;
+    const sectionId = String(B.sectionId || "");
+    const safe = String(fl.name || "file.mp3").replace(/[^A-Za-z0-9._-]/g, "");
+    const fname = "audio-" + lid.replace(/[^a-z0-9-]/g, "") + (sectionId ? "-" + sectionId.replace(/[^a-z0-9-]/g, "") : "") + "-" + Math.floor(Date.now() / 1000) + "-" + safe;
+    const bytes: Uint8Array = fl.bytes;
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    await DB.prepare("INSERT OR REPLACE INTO pel_audio (name, mime, data) VALUES (?, ?, ?)").bind(fname, fl.type || "audio/mpeg", btoa(bin)).run();
+    const url = "/media/pel-audio/" + fname;
+    const meta = { url, fileName: fl.name, fileSize: bytes.length, mimeType: fl.type || "audio/mpeg", uploadedAt: nowIso(), uploadedByAdminId: me!.id, uploadedByAdminName: me!.fullName };
+    let attached = false;
+    const lesson = ct[si].lessons[li];
+    if (sectionId && Array.isArray(lesson.sections)) {
+      for (const sec of lesson.sections) {
+        if (sec && sec.id === sectionId) { sec.audioUrl = url; sec.audioMetadata = meta; attached = true; }
+      }
+    }
+    if (!attached) { lesson.audioUrl = url; lesson.audioMetadata = meta; }
+    await putContent(ct);
+    await audit(me, "AUDIO_UPLOAD", "lesson", lid, "بارگذاری فایل صوتی کتاب‌گویا");
+    return [201, { ok: true, message: "✅ فایل صوتی کتاب گویا با موفقیت بارگذاری و الصاق شد!", metadata: meta, audioUrl: url }];
+  }
+  m = /^\/audio\/([^/]+)$/.exec(P);
+  if (m && M === "DELETE") {
+    const e = need("admin"); if (e) return e;
+    const sectionId = Q.sectionId || "";
+    const ct = await content();
+    const loc = findLesson(ct, m![1]);
+    if (!loc) return [404, { error: "درس یافت نشد." }];
+    const [si, li] = loc;
+    const lesson = ct[si].lessons[li];
+    const rmAudio = async (u: string): Promise<void> => {
+      const fname = u.split("/").pop() || "";
+      await DB.prepare("DELETE FROM pel_audio WHERE name = ?").bind(fname).run();
+    };
+    if (sectionId && Array.isArray(lesson.sections)) {
+      for (const sec of lesson.sections) {
+        if (sec && sec.id === sectionId) {
+          if (!pempty(sec.audioUrl)) await rmAudio(sec.audioUrl);
+          delete sec.audioUrl; delete sec.audioMetadata;
+        }
+      }
+    } else {
+      if (!pempty(lesson.audioUrl)) await rmAudio(lesson.audioUrl);
+      delete lesson.audioUrl; delete lesson.audioMetadata;
+    }
+    await putContent(ct);
+    return [200, { ok: true, message: "فایل کتاب گویا با موفقیت حذف گردید." }];
+  }
+
+  // ---------- TTS ----------
+  if (P === "/tts" && M === "GET") return [404, { error: "tts-unavailable" }];
+
+  return [404, { error: "not found" }];
+}
+
+// ---------- سرو فایل‌های استاتیک پل یادگیری از Turso ----------
+export async function pelServeFile(path: string): Promise<Response | null> {
+  if (!ensured) { await ensurePelTables(); ensured = true; }
+  const row = await DB.prepare("SELECT mime, size, gz FROM pel_files WHERE path = ?").bind(path).first();
+  if (!row) return null;
+  const raw = atob(String(row.gz));
+  const gzBytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) gzBytes[i] = raw.charCodeAt(i);
+  // از حالت فشرده خارج می‌کنیم (gzip فقط برای کاهش حجم دیتابیس است)
+  const ds = new DecompressionStream("gzip");
+  const outBuf = await new Response(new Blob([gzBytes]).stream().pipeThrough(ds)).arrayBuffer();
+  return new Response(outBuf, {
+    headers: {
+      "content-type": String(row.mime || "application/octet-stream"),
+      "cache-control": path.endsWith("index.html") ? "no-store" : "public, max-age=86400",
+    },
+  });
+}
+export async function pelServeAudio(name: string): Promise<Response | null> {
+  if (!ensured) { await ensurePelTables(); ensured = true; }
+  const row = await DB.prepare("SELECT mime, data FROM pel_audio WHERE name = ?").bind(name).first();
+  if (!row) return null;
+  const raw = atob(String(row.data));
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  return new Response(bytes, { headers: { "content-type": String(row.mime || "audio/mpeg"), "cache-control": "public, max-age=86400" } });
+}
+
+// تزریق پایه‌ی API داخل index.html (کلاینت با window.__PEL_API_BASE__ کار می‌کند)
+export function pelInjectApiBase(html: string): string {
+  return html.replace("</head>", '<script>window.__PEL_API_BASE__="/api/pel";</script></head>');
+}

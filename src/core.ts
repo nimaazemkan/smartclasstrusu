@@ -11,6 +11,7 @@ import {
   msNotifyClassStarted,
   msRoomRoster,
 } from "./multi-school";
+import { pelInit, pelHandle, pelServeFile, pelServeAudio, pelInjectApiBase } from "./pel";
 import { buildSchoolHtml } from "./multi-school-client";
 
 // پلی‌فیل Iterator برای سازگاری کامل unpdf در تمام نسخه‌های V8 و Node
@@ -5242,7 +5243,7 @@ export function createBot(env: Env) {
       qa: "❓ پرسش و پاسخ", lab: "🧠 کارگاه یادگیری", mission: "🎯 ماموریت روز", comp: "🎮 رقابت و جوایز",
       quizai: "🤖 کوییز AI", quizpdf: "📄 کوییز از PDF/متن", quiz: "🎲 کوییز", quizmulti: "📝 کوییز چندتایی",
       tools: "👨‍🏫 ابزارهای هوشمند کلاس",
-      wheelgo: "🎡 گردونه شانس", wordgo: "🎯 حدس کلمه", capgo: "🕰 کپسول زمان", appfull: "🌐 اپ کامل",
+      wheelgo: "🎡 گردونه شانس", wordgo: "🎯 حدس کلمه", capgo: "🕰 کپسول زمان", appfull: "🌐 اپ کامل", pelgo: "📚 پل یادگیری",
       gallerygo: "📸 گالری", timego: "🗓 تایم‌لاین سال", chgo: "🏆 چالش هفته", livego: "🎥 کلاس آنلاین",
       mypts: "🌟 امتیاز من", myrank: "🏆 رتبه من", myhist: "📅 تاریخچه من", mybadges: "🏅 نشان‌های من",
       mystreak: "🔥 استریک من", mychart: "📈 نمودار من", mylevel: "🏅 سطح من", mybday: "🎂 تولد من",
@@ -8228,7 +8229,7 @@ export function createBot(env: Env) {
       "🎯 ماموریت روز", "🏅 سطح من", "🖥 پنل من", "📖 راهنما", "📸 گالری",
       "📚 یادگیری", "🎮 سرگرمی", "📸 خاطرات", "📊 وضعیت من", "📋 مدیریت کلاس", "🎓 آموزش",
       "🎮 کلاس و سرگرمی", "📣 اطلاعیه‌ها", "☰ همه امکانات", "🕰 کپسول زمان", "🎡 گردونه شانس",
-      "🎯 حدس کلمه", "📄 کارنامه من", "🗓 تایم‌لاین سال", "🏆 چالش هفته", "🌐 اپ کامل", "🎥 کلاس آنلاین",
+      "🎯 حدس کلمه", "📄 کارنامه من", "🗓 تایم‌لاین سال", "🏆 چالش هفته", "🌐 اپ کامل", "🎥 کلاس آنلاین", "📚 پل یادگیری",
       "📅 امروز", "امروز چه روزی است",
       "🤖 کوییز AI",
       "📄 کوییز از PDF/متن",
@@ -12598,6 +12599,61 @@ const APP_CORE_DEPS: AppCoreDeps = {
 
 export default {
   async fetch(request: Request, env: Env, ctx?: any): Promise<Response> {
+    // ==================== 📚 پل یادگیری — مسیرهای اختصاصی ====================
+    {
+      const u = new URL(request.url);
+      const corsH = { "Access-Control-Allow-Origin": "*", "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS", "Access-Control-Allow-Headers": "Content-Type, Authorization" };
+      if (u.pathname.startsWith("/api/pel") || u.pathname.startsWith("/pel") || u.pathname.startsWith("/media/pel-audio/")) {
+        if (request.method === "OPTIONS") return new Response(null, { headers: corsH });
+        pelInit(env.telegram_bot_db as any, PANEL_PASSWORD);
+        try {
+          if (u.pathname.startsWith("/media/pel-audio/")) {
+            const audio = await pelServeAudio(u.pathname.split("/").pop() || "");
+            return audio || new Response("Not found", { status: 404 });
+          }
+          if (u.pathname === "/pel" || u.pathname.startsWith("/pel/")) {
+            let p = u.pathname.replace(/^\/pel\/?/, "");
+            if (!p || p.endsWith("/")) p = (p || "") + "index.html";
+            const serveHtml = async (f: Response): Promise<Response> => {
+              const html = pelInjectApiBase(await f.text());
+              return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...corsH } });
+            };
+            const f = await pelServeFile(p);
+            if (f && p.endsWith(".html")) return serveHtml(f);
+            if (f) return f;
+            const idx = await pelServeFile("index.html");
+            if (idx) return serveHtml(idx);
+            return new Response("pel not seeded", { status: 404 });
+          }
+          // /api/pel/*
+          const apiPath = u.pathname.replace(/^\/api\/pel/, "") || "/";
+          const q: Record<string, string> = {};
+          u.searchParams.forEach((v, k) => { q[k] = v; });
+          q.__auth = request.headers.get("Authorization") || "";
+          let body: Record<string, any> = {};
+          const files: Record<string, any> = {};
+          const ctp = request.headers.get("content-type") || "";
+          if (request.method !== "GET" && request.method !== "HEAD") {
+            if (ctp.indexOf("multipart/form-data") >= 0) {
+              const fd = await request.formData();
+              for (const [k, v] of fd.entries()) {
+                if (v && typeof v === "object" && "arrayBuffer" in (v as any)) {
+                  const buf = new Uint8Array(await (v as File).arrayBuffer());
+                  files[k] = { name: (v as File).name, size: (v as File).size, type: (v as File).type, bytes: buf };
+                } else body[k] = v;
+              }
+            } else {
+              try { body = await request.json() as any; } catch {}
+            }
+          }
+          const [status, data] = await pelHandle(request.method, apiPath.split("?")[0], q, body, {}, files);
+          return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...corsH } });
+        } catch (e) {
+          return new Response(JSON.stringify({ error: String(e) }), { status: 500, headers: { "Content-Type": "application/json", ...corsH } });
+        }
+      }
+    }
+
     const appResp = await handleAppRequest(request, env, APP_CORE_DEPS);
     if (appResp) return appResp;
 

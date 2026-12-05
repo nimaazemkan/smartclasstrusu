@@ -992,8 +992,8 @@ const SCHOOL_JS = String.raw`
               '<div class="section-title">➕ ثبت‌نام تکی</div>' +
               '<input id="nsName" class="input" placeholder="نام و نام خانوادگی دانش‌آموز" />' +
               '<input id="nsNat" class="input" inputmode="numeric" placeholder="کد ملی (نام کاربری — اختیاری)" style="margin-top:8px;" />' +
-              '<input id="nsBday" class="input" dir="ltr" placeholder="تولد شمسی — ۱۴۰۴/۰۵/۱۲ (اختیاری)" style="margin-top:8px;" />' +
-              '<div class="muted" style="font-size:11px;margin-top:4px;">📅 به شمسی — مثال: ۱۴۰۴/۰۵/۱۲ (اختیاری)</div>' +
+              '<input id="nsBday" class="input" dir="ltr" placeholder="تولد شمسی — ۱۴۰۴/۰۵/۱۲ (الزامی)" style="margin-top:8px;" />' +
+              '<div class="muted" style="font-size:11px;margin-top:4px;">📅 تاریخ تولد به شمسی — مثال: ۱۴۰۴/۰۵/۱۲ (الزامی)</div>' +
               '<select id="nsClass" class="input">' +
                 adminAll.classes.map(function (c2) {
                   return '<option value="' + c2.id + '">' + esc(c2.label) + '</option>';
@@ -1003,7 +1003,7 @@ const SCHOOL_JS = String.raw`
             '</div>' +
             '<div class="card" style="margin-top:10px;">' +
               '<div class="section-title">📥 ثبت‌نام گروهی (اکسل/CSV)</div>' +
-              '<p class="muted" style="margin-top:0;">هر سطر: <b>نام دانش‌آموز, نام کلاس, کد ملی</b> (مثلاً: <span dir="ltr">علی رضایی, هشتم-۲, 0012345678</span>) — کد ملی اختیاری است.<br/>می‌توانید مستقیم از اکسل کپی و اینجا Paste کنید.</p>' +
+              '<p class="muted" style="margin-top:0;">هر سطر: <b>نام دانش‌آموز, نام کلاس, کد ملی, تولد شمسی</b> (مثلاً: <span dir="ltr">علی رضایی, هشتم-۲, 0012345678</span>) — کد ملی و تولد اختیاری‌اند ولی تولد را حتماً وارد کنید.<br/>می‌توانید مستقیم از اکسل کپی و اینجا Paste کنید.</p>' +
               '<textarea id="bulkText" class="input" rows="6" placeholder="نام, کلاس"></textarea>' +
               '<button class="btn" onclick="bulkImport()">📥 ثبت گروهی و ساخت کدها</button>' +
               '<div id="bulkResults"></div>' +
@@ -1160,8 +1160,10 @@ const SCHOOL_JS = String.raw`
     async function addStudent() {
       try {
         var name = document.getElementById("nsName").value.trim();
+        if (!name) return showToast("نام و نام خانوادگی دانش‌آموز را وارد کنید.");
         var classId = Number(document.getElementById("nsClass").value);
         var nsBd = ((document.getElementById("nsBday") || {}).value || "").trim();
+        if (!nsBd) return showToast("تاریخ تولد شمسی الزامی است (مثال: 1404/05/12)");
         var nsBdIso = "";
         if (nsBd) {
           nsBdIso = jalaliToGregorian(nsBd) || "";
@@ -1721,7 +1723,7 @@ const SCHOOL_JS = String.raw`
       return '<div class="card" style="position:relative;overflow:hidden;">' +
         '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">' +
           '<b style="font-size:13.5px;">📅 امروز ' + esc(tday.weekdayFa || "") + ' — ' + esc(tday.dateJ || "") + ' خورشیدی</b>' +
-          '<span class="muted" style="font-size:10.5px;">🕌 ' + esc(tday.hijri || "") + '</span>' +
+          '<span class="muted" style="font-size:10.5px;">🌍 ' + esc(tday.dateG || "") + ' میلادی</span>' +
         '</div>' +
         ((tday.occasions || []).length ? '<div style="margin-top:8px;display:flex;gap:5px;flex-wrap:wrap;">' + tday.occasions.map(function (o) {
           return '<span style="background:linear-gradient(135deg,#eef2ff,#e0e7ff);color:#3730a3;font-size:10.5px;border-radius:99px;padding:4px 10px;">' + esc(o) + '</span>';
@@ -1789,7 +1791,7 @@ const SCHOOL_JS = String.raw`
         (tday ? '<div class="card" style="margin-top:10px;position:relative;overflow:hidden;">' +
           '<div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;">' +
             '<b style="font-size:13.5px;">📅 امروز ' + esc(tday.weekdayFa || "") + ' — ' + esc(tday.dateJ || "") + ' خورشیدی</b>' +
-            '<span class="muted" style="font-size:10.5px;">🕌 ' + esc(tday.hijri || "") + '</span>' +
+            '<span class="muted" style="font-size:10.5px;">🌍 ' + esc(tday.dateG || "") + ' میلادی</span>' +
           '</div>' +
           ((tday.occasions || []).length ? '<div style="margin-top:8px;display:flex;gap:5px;flex-wrap:wrap;">' + tday.occasions.map(function (o) {
             return '<span style="background:linear-gradient(135deg,#eef2ff,#e0e7ff);color:#3730a3;font-size:10.5px;border-radius:99px;padding:4px 10px;">' + esc(o) + '</span>';

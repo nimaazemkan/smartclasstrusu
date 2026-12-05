@@ -919,7 +919,7 @@ export async function msTgNotifyTeachers(db: D1Database, deps: any, schoolId: nu
   }
 }
 
-export async function msTgNotifyTeachersMapped(db: D1Database, deps: any, schoolId: number, text: string, kind: string, refId: number): Promise<void> {
+export async function msTgNotifyTeachersMapped(db: D1Database, deps: any, schoolId: number, text: string, kind: string, refId: number, keyboard?: any): Promise<void> {
   try {
     const token = await msBotToken(db, deps, schoolId);
     const rows = await db.prepare("SELECT tg_id FROM ms_teachers WHERE school_id = ?").bind(schoolId).all();
@@ -929,16 +929,15 @@ export async function msTgNotifyTeachersMapped(db: D1Database, deps: any, school
       if (sc?.admin_tg_id) targets.push(String(sc.admin_tg_id));
     }
     for (const chatId of targets) {
-      const msgId = await msTgSend(token, chatId, text);
-      if (msgId) {
-        await db
-          .prepare("INSERT INTO ms_tg_msgmap (school_id, kind, ref_id, chat_id, tg_msg_id, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-          .bind(schoolId, kind, refId, chatId, String(msgId), nowIso())
-          .run();
-      }
+      const msgId = await msTgSend(token, chatId, text, keyboard);
+      // ردِ تحویل همیشه ثبت می‌شود (tg_msg_id=0 یعنی ارسال ناموفق) — برای رهگیری و پاسخ معلم
+      await db
+        .prepare("INSERT INTO ms_tg_msgmap (school_id, kind, ref_id, chat_id, tg_msg_id, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+        .bind(schoolId, kind, refId, chatId, String(msgId || 0), nowIso())
+        .run();
     }
-  } catch {
-    /* بی‌صدا */
+  } catch (e) {
+    try { console.log("MSNOTIFY_ERR " + String((e as any)?.message || e).slice(0, 120)); } catch {}
   }
 }
 
@@ -1221,7 +1220,7 @@ function msTodayInfo(): any {
 }
 function msTodayText(): string {
   const d = msTodayInfo();
-  let t = "📅 امروز " + d.weekdayFa + " — " + d.dateJ + " خورشیدی\n🕌 " + d.hijri + " قمری\n";
+  let t = "📅 امروز " + d.weekdayFa + " — " + d.dateJ + " خورشیدی\n🌍 " + d.dateG + " میلادی\n";
   if (d.occasions && d.occasions.length) t += "\n🎉 مناسبت‌های امروز:\n" + d.occasions.map((x: string) => "• " + x).join("\n");
   if (d.events && d.events.length) t += "\n\n📜 در چنین روزی:\n" + d.events.map((x: string) => "• " + x).join("\n");
   if (!(d.occasions && d.occasions.length) && !(d.events && d.events.length)) t += "\nامروز مناسبت ثبت‌شده‌ای نیست — اما روز خوبی بساز 💛";
@@ -1854,6 +1853,10 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
           await db.prepare("UPDATE ms_students SET tg_id = ? WHERE id = ?").bind(fromId, Number(st.id)).run();
           const token = await msBotToken(db, deps, Number(st.school_id));
           await msTgSend(token, chatId, "🎒 سلام " + st.name + "! حساب شما متصل شد. ✅\nنمرات، تاییدیه‌ها و اطلاعیه‌های مدرسه برایت ارسال می‌شود.");
+          if (!String(st.birthday || "").trim()) {
+            await botStateSet(db, "bday_" + String(fromId), { studentId: Number(st.id) });
+            await msTgSend(token, chatId, "🎂 برای تکمیل ثبت‌نام، تاریخ تولدت را بفرست (مثال: ۱۴۰۵/۰۳/۱۲ به شمسی).");
+          }
           return true;
         }
         const par: any = await db.prepare("SELECT * FROM ms_students WHERE parent_code = ?").bind(arg).first();
@@ -1861,11 +1864,41 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
           await db.prepare("UPDATE ms_students SET parent_tg_id = ? WHERE id = ?").bind(fromId, Number(par.id)).run();
           const token = await msBotToken(db, deps, Number(par.school_id));
           await msTgSend(token, chatId, "👪 سلام! حساب والدین " + par.name + " متصل شد. ✅\nگزارش‌ها و اطلاعیه‌های مدرسه برایتان ارسال می‌شود.");
+          if (!String(par.birthday || "").trim()) {
+            await botStateSet(db, "bday_" + String(fromId), { studentId: Number(par.id) });
+            await msTgSend(token, chatId, "🎂 برای تکمیل ثبت‌نام " + par.name + "، تاریخ تولدش را بفرست (مثال: ۱۴۰۵/۰۳/۱۲ به شمسی).");
+          }
           return true;
         }
         return false;
       }
       return false;
+    }
+    // ===== 🎂 دریافت تاریخ تولد (تکمیل ثبت‌نام) =====
+    {
+      const bdaySt = await botStateGet(db, "bday_" + String(fromId));
+      if (bdaySt && (bdaySt as any).studentId && text && !text.startsWith("/")) {
+        const rawBd = deps.normalizeDigits(text).replace(/[-.]/g, "/").replace(/\s+/g, "");
+        const bdParts = rawBd.split("/").map((x: string) => Number(x));
+        const stBdRow: any = await db.prepare("SELECT school_id FROM ms_students WHERE id = ?").bind(Number((bdaySt as any).studentId)).first();
+        const tokenBd = await msBotToken(db, deps, Number(stBdRow?.school_id || 0));
+        if (bdParts.length === 3 && bdParts[0] >= 1300 && bdParts[0] <= 1450 && bdParts[1] >= 1 && bdParts[1] <= 12 && bdParts[2] >= 1 && bdParts[2] <= 31) {
+          let isoBd = "";
+          try {
+            const gBd: any = (jalaali as any).toGregorian(bdParts[0], bdParts[1], bdParts[2]);
+            isoBd = String(gBd.gy) + "-" + String(gBd.gm).padStart(2, "0") + "-" + String(gBd.gd).padStart(2, "0");
+          } catch {}
+          if (isoBd) {
+            await db.prepare("UPDATE ms_students SET birthday = ? WHERE id = ?").bind(isoBd, Number((bdaySt as any).studentId)).run();
+            await botStateSet(db, "bday_" + String(fromId), null);
+            await msTgSend(tokenBd, chatId, "✅ تاریخ تولد ثبت شد: " + deps.normalizeDigits(text) + " — ممنون! 🎂");
+            return true;
+          }
+        }
+        await msTgSend(tokenBd, chatId, "⚠️ تاریخ درست نیست. لطفاً به شمسی و با این قالب بفرست: ۱۴۰۵/۰۳/۱۲");
+        return true;
+      }
+      if (bdaySt) await botStateSet(db, "bday_" + String(fromId), null);
     }
     // ===== تکالیف عکس/ویدیو از تلگرام → ثبت در پنل مدرسه =====
     const imgDoc = msg.document && String(msg.document.mime_type || "").startsWith("image/") ? msg.document : null;
@@ -3109,8 +3142,17 @@ export async function handleMultiSchoolRequest(
       .prepare("INSERT INTO ms_submissions (school_id, assignment_id, student_id, class_id, text, photo_b64, video_b64, audio_b64, late, created_at) VALUES (?, 0, ?, ?, ?, ?, ?, ?, 0, ?)")
       .bind(schoolId, stId, Number(st.class_id), text, photo, video, audio, nowIso())
       .run();
-    await msTgNotifyTeachers(db, deps, schoolId, `📤 تکلیف جدید از ${st.name}\n${text ? "📝 " + text.slice(0, 120) : photo ? "📷 عکس پیوست است" : audio ? "🎤 ویس پیوست است" : "🎥 ویدیو پیوست است"}`);
-    return jsonOut({ ok: true, id: Number((result as any)?.meta?.last_row_id || 0) });
+    const subIdHw = Number((result as any)?.meta?.last_row_id || 0);
+    const kbHw = [[
+      { text: "✅ تایید (+1⭐)", callback_data: `ms:ap:${schoolId}:hw:${subIdHw}:approve` },
+      { text: "❌ رد", callback_data: `ms:ap:${schoolId}:hw:${subIdHw}:reject` },
+    ], [
+      { text: "⭐ +1", callback_data: `ms:ap:${schoolId}:hw:${subIdHw}:p1` },
+      { text: "⭐ +3", callback_data: `ms:ap:${schoolId}:hw:${subIdHw}:p3` },
+      { text: "⭐ +5", callback_data: `ms:ap:${schoolId}:hw:${subIdHw}:p5` },
+    ]];
+    await msTgNotifyTeachersMapped(db, deps, schoolId, `📤 تکلیف جدید از ${st.name}\n${text ? "📝 " + text.slice(0, 150) : photo ? "📷 عکس پیوست است" : audio ? "🎤 ویس پیوست است" : "🎥 ویدیو پیوست است"}`, "hw", subIdHw, kbHw);
+    return jsonOut({ ok: true, id: subIdHw });
   }
 
   // ==================== پنل معلم (معلم + مدیر مدرسه) ====================
@@ -4398,6 +4440,15 @@ export async function handleMultiSchoolRequest(
         }
         let name = parts[0];
         let nationalId = "";
+        let bdayBulk = "";
+        if (parts.length >= 3 && /^\d{4}\/\d{1,2}\/\d{1,2}$/.test(deps.normalizeDigits(parts[parts.length - 1]).replace(/[-.]/g, "/"))) {
+          const rawB = deps.normalizeDigits(parts.pop()).replace(/[-.]/g, "/");
+          const pB = rawB.split("/").map(Number);
+          try {
+            const gB: any = (jalaali as any).toGregorian(pB[0], pB[1], pB[2]);
+            bdayBulk = String(gB.gy) + "-" + String(gB.gm).padStart(2, "0") + "-" + String(gB.gd).padStart(2, "0");
+          } catch {}
+        }
         if (parts.length >= 3 && /^\d{6,}$/.test(deps.normalizeDigits(parts[parts.length - 1]))) {
           nationalId = deps.normalizeDigits(parts.pop());
         }
@@ -4423,9 +4474,9 @@ export async function handleMultiSchoolRequest(
         const parentCode = await genUniqueCode(db, "parent_code", 6);
         await db
           .prepare(
-            "INSERT INTO ms_students (school_id, class_id, name, student_code, student_pin, parent_code, tg_id, national_id, created_at) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?)"
+            "INSERT INTO ms_students (school_id, class_id, name, student_code, student_pin, parent_code, tg_id, national_id, birthday, created_at) VALUES (?, ?, ?, ?, ?, ?, '', ?, ?, ?)"
           )
-          .bind(schoolId, Number(cls.id), name, studentCode, "1234", parentCode, nationalId, nowIso())
+          .bind(schoolId, Number(cls.id), name, studentCode, "1234", parentCode, nationalId, bdayBulk, nowIso())
           .run();
         total++;
         results.push({
@@ -4436,6 +4487,7 @@ export async function handleMultiSchoolRequest(
           studentCode,
           pin: "1234",
           parentCode,
+          missingBirthday: !bdayBulk,
         });
       }
       return jsonOut({ ok: true, results });
@@ -4665,7 +4717,8 @@ export async function handleMultiSchoolRequest(
         .bind(schoolId, aid, stId, Number(a.class_id), text, photo, video, audio, late, nowIso())
         .run();
     }
-    await msTgNotifyTeachers(db, deps, schoolId, `${wasReviewed ? "🔄 ارسال مجدد" : "📤"} تکلیف «${a.title}» از ${st.name} ارسال شد${late ? " (با تأخیر)" : ""}`);
+    const subIdAsg = Number((existing ? (existing as any).id : 0) || 0);
+    await msTgNotifyTeachersMapped(db, deps, schoolId, `${wasReviewed ? "🔄 ارسال مجدد" : "📤"} تکلیف جدید از ${st.name}\n📚 «${a.title}»${late ? " (با تأخیر)" : ""}${text ? "\n📝 " + text.slice(0, 150) : photo ? "\n📷 عکس پیوست است" : audio ? "\n🎤 ویس پیوست است" : video ? "\n🎥 ویدیو پیوست است" : ""}`, "hw", subIdAsg);
     return jsonOut({ ok: true, late: late === 1, resent: wasReviewed });
   }
 

@@ -1615,7 +1615,7 @@ export function pelInjectApiBase(html: string): string {
 })();
 </script>` + `
 <script>
-/* کتاب درسی — متن / لغات / سوالات درس به درس (منبع: hamyar.me) */
+/* کتاب درسی — متن / لغات / سوالات درس به درس (منبع: کتاب‌های درسی رسمی) */
 (function(){
   var W = window, TB = null, TBp = null;
   function esc(t){ return String(t == null ? "" : t).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
@@ -1687,8 +1687,6 @@ export function pelInjectApiBase(html: string): string {
       }
       var linksHtml = "<div class='ktb-links'>" + bookBtn +
         "<a class='a-chap' target='_blank' rel='noopener' href='" + esc(bk.chap || links.chap || "http://www.chap.sch.ir/") + "'>📕 صفحه‌ی کتاب (chap.sch.ir)</a>" +
-        ((les && les.links && les.links.matn) ? "<a class='a-ham' target='_blank' rel='noopener' href='" + esc(les.links.matn) + "'>🌐 نسخه‌ی وب (همیار)</a>" : "") +
-        ((links.gambegam) ? "<a class='a-ham' target='_blank' rel='noopener' href='" + esc(links.gambegam) + "'>🧩 گام به گام کامل</a>" : "") +
         soalHtml + "</div>";
       el.innerHTML = head + tabsHtml + body + linksHtml;
       var main = document.querySelector("main") || document.body;

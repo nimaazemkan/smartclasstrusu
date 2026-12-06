@@ -1,7 +1,0 @@
-{
-  "dependencies": {
-    "playwright": "^1.65.2",
-    "sql.js": "^1.17.0",
-    "ws": "^8.23.1"
-  }
-}

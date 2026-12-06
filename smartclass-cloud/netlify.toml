@@ -1,6 +1,0 @@
-[build]
-  command = "echo 'Ready for Netlify Functions'"
-
-[functions]
-  directory = "netlify/functions"
-  node_bundler = "esbuild"

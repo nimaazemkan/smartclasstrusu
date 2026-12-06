@@ -1280,6 +1280,14 @@ export async function pelHandle(
       for (const l of ls) totalWorksheets += (l.worksheets || []).length;
     }
     const purchases = (await pelGet("purchases")) as Row[];
+    const recentActivity = ((await pelGet("auditLog")) as Row[])
+      .slice()
+      .sort((a, b) => String(b.createdAt || b.timestamp || "").localeCompare(String(a.createdAt || a.timestamp || "")))
+      .slice(0, 20)
+      .map((r) => ({
+        id: r.id, timestamp: r.createdAt || r.timestamp, userName: r.userName, userRole: r.userRole,
+        action: r.action, details: r.details, userId: r.userId, entityType: r.entityType, entityId: r.entityId,
+      }));
     return [200, {
       stats: {
         totalUsers: users.length, studentsCount: counts.student, teachersCount: counts.teacher,
@@ -1289,6 +1297,7 @@ export async function pelHandle(
         totalMarketplacePurchases: purchases.length,
         totalMarketplaceRevenue: purchases.reduce((a, p) => a + Number(p.price || 0), 0),
         totalComments: ((await pelGet("comments")) as Row[]).length,
+        recentActivity,
       },
     }];
   }
@@ -1362,7 +1371,12 @@ export async function pelHandle(
   if (P === "/admin/audit-logs" && M === "GET") {
     const e = need("admin"); if (e) return e;
     const limit = Number(Q.limit || 50);
-    return [200, { logs: ((await pelGet("auditLog")) as Row[]).slice(0, limit) }];
+    const logs = ((await pelGet("auditLog")) as Row[])
+      .slice()
+      .sort((a, b) => String(b.createdAt || b.timestamp || "").localeCompare(String(a.createdAt || a.timestamp || "")))
+      .slice(0, limit)
+      .map((r) => ({ ...r, timestamp: r.createdAt || r.timestamp }));
+    return [200, { logs }];
   }
   m = /^\/admin\/content\/lessons\/([^/]+)$/.exec(P);
   if (m && M === "DELETE") {

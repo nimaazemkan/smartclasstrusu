@@ -2471,25 +2471,25 @@ export function pelInjectApiBase(html: string): string {
     for (var i = 0; i < els.length; i++) {
       var el = els[i];
       if (el.getAttribute("data-pm")) continue;
-      if (el.children.length > 2) continue;
-      var t = el.innerText || el.textContent || "";
-      if (t.indexOf("📝 معنی") < 0 && t.indexOf("✅ پاسخ") < 0) continue;
-      if ((el.innerText || "").length > 4000) continue;
+      if (el.children.length > 0) continue;
+      var t = el.textContent || "";
+      if (t.indexOf("📝 معنی") < 0 && t.indexOf("✅ پاسخ") < 0 && t.indexOf("👂") < 0) continue;
+      if (t.length > 4000) continue;
       var lines = t.split("\\n");
       var needs = false;
-      for (var j = 0; j < lines.length; j++) if (lines[j].indexOf("📝 معنی") >= 0 || lines[j].indexOf("✅ پاسخ") >= 0) { needs = true; break; }
+      for (var j = 0; j < lines.length; j++) if (lines[j].indexOf("📝 معنی") >= 0 || lines[j].indexOf("✅ پاسخ") >= 0 || lines[j].indexOf("👂") === 0) { needs = true; break; }
       if (!needs) continue;
       var h = "";
       for (var k = 0; k < lines.length; k++) {
         var ln = lines[k];
-        if (!ln.trim()) { h += "<br/>"; continue; }
-        if (ln.indexOf("📝 معنی") >= 0) h += "<span class='pm-mean'>" + esc(ln) + "</span>";
-        else if (ln.indexOf("✅ پاسخ") >= 0) h += "<span class='pm-ans'>" + esc(ln) + "</span>";
-        else if (ln.indexOf("👂") === 0 || ln.indexOf("داستانِ شنیداری") >= 0) h += "<span class='pm-gosh'>" + esc(ln) + "</span>";
-        else h += "<span style='display:block'>" + esc(ln) + "</span>";
+        if (!ln.trim()) continue;
+        if (ln.indexOf("📝 معنی") >= 0) h += "<span data-pm='1' class='pm-mean'>" + esc(ln) + "</span>";
+        else if (ln.indexOf("✅ پاسخ") >= 0) h += "<span data-pm='1' class='pm-ans'>" + esc(ln) + "</span>";
+        else if (ln.indexOf("👂") === 0 || ln.indexOf("داستانِ شنیداری") >= 0) h += "<span data-pm='1' class='pm-gosh'>" + esc(ln) + "</span>";
+        else h += "<span data-pm='1' style='display:block'>" + esc(ln) + "</span>";
       }
-      el.innerHTML = h;
       el.setAttribute("data-pm", "1");
+      el.innerHTML = h;
     }
   }
   function faNum(v){ var d = ["۰","۱","۲","۳","۴","۵","۶","۷","۸","۹"]; return String(v).replace(/[0-9]/g, function(x){ return d[+x]; }); }

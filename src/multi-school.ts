@@ -1832,17 +1832,17 @@ export async function handleMsTgUpdate(update: any, db: D1Database, deps: any): 
           return true;
         }
         if (tKey === "امروز" || tKey === "امروزچهروزیاست" || tKey === "تاریخامروز" || (tKey.indexOf("مناسبت") === 0 && tKey.indexOf("امروز") > 0)) {
-          await msTgSend(tokenN, chatId, msTodayText(), [[{ text: "🌐 اپ مدرسه", url: "https://smartclass.nimaazemkan.workers.dev/school" }]]);
+          await msTgSend(tokenN, chatId, msTodayText(), [[{ text: "🌐 اپ مدرسه در تلگرام", web_app: { url: "https://smartclass.nimaazemkan.workers.dev/school" } }]]);
           return true;
         }
         if (tKey === "پلیادگیری") {
-          await msTgSend(tokenN, chatId, "📚 پل یادگیری — آموزش، تمرین، آزمون و بازی‌های آموزشی پایه‌های اول تا ششم:\nهمه‌اش رایگان و همیشگی است؛ دکمه‌ی زیر را بزن:", [[{ text: "🚀 باز کردن پل یادگیری", url: "https://smartclass.nimaazemkan.workers.dev/pel/" }]]);
+          await msTgSend(tokenN, chatId, "📚 پل یادگیری — آموزش، تمرین، آزمون و بازی‌های آموزشی پایه‌های اول تا ششم:\nهمه‌اش رایگان و همیشگی است؛ دکمه‌ی زیر را بزن تا سایت داخل تلگرام باز شود:", [[{ text: "🚀 باز کردن پل یادگیری در تلگرام", web_app: { url: "https://smartclass.nimaazemkan.workers.dev/pel/" } }]]);
           return true;
         }
         if (tKey === "اپکامل" || tKey === "کلاسآنلاین") {
           await msTgSend(tokenN, chatId, tKey === "اپکامل"
             ? "🌐 اپ کامل مدرسه — همه‌ی امکانات (بازی‌ها، گالری، کارنامه PDF، نمایشگر کلاس و...) در یک‌جا:"
-            : "🎥 کلاس آنلاین — برای ورود به کلاس، دکمه‌ی زیر را بزن:", [[{ text: "🚀 باز کردن اپ مدرسه", url: "https://smartclass.nimaazemkan.workers.dev/school" }]]);
+            : "🎥 کلاس آنلاین — برای ورود به کلاس، دکمه‌ی زیر را بزن:", [[{ text: "🚀 باز کردن اپ مدرسه در تلگرام", web_app: { url: "https://smartclass.nimaazemkan.workers.dev/school" } }]]);
           return true;
         }
       }

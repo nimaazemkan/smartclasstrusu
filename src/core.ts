@@ -875,6 +875,7 @@ function adminKeyboard(): Keyboard {
     .text("📋 مدیریت کلاس").text("📊 آمار مدرسه").row()
     .text("🎓 آموزش").text("📣 اطلاعیه‌ها").row()
     .text("🎮 کلاس و سرگرمی").text("☰ همه امکانات").row()
+    .text("🌐 سایت").row()
     .resized().persistent();
 }
 function teacherKeyboard(): Keyboard {
@@ -882,6 +883,7 @@ function teacherKeyboard(): Keyboard {
     .text("📋 مدیریت کلاس").text("🎓 آموزش").row()
     .text("🎮 کلاس و سرگرمی").text("📣 اطلاعیه‌ها").row()
     .text("📅 تکالیف").text("☰ همه امکانات").row()
+    .text("🌐 سایت").row()
     .resized().persistent();
 }
 function studentKeyboard(): Keyboard {
@@ -889,6 +891,7 @@ function studentKeyboard(): Keyboard {
     .text("📚 یادگیری").text("🎮 سرگرمی").row()
     .text("📸 خاطرات").text("📊 وضعیت من").row()
     .text("📤 ارسال تکلیف").text("☰ همه امکانات").row()
+    .text("🌐 سایت").row()
     .resized().persistent();
 }
 
@@ -5128,7 +5131,7 @@ export function createBot(env: Env) {
     "❓ پرسش و پاسخ", "🎮 رقابت و جوایز", "🧠 کارگاه یادگیری",
     "🌟 امتیاز من", "🏆 رتبه من", "📤 ارسال تکلیف",
     "📅 تاریخچه من", "🏅 نشان‌های من", "🔥 استریک من", "📈 نمودار من",
-    "🎂 تولد من", "🏅 سطح من", "🖥 پنل من", "📖 راهنما",
+    "🎂 تولد من", "🏅 سطح من", "🖥 پنل من", "📖 راهنما", "🌐 سایت",
   ]);
   const otherTeacherMenuButtons = new Set([
     "❓ پرسش و پاسخ", "👨‍🏫 ابزارهای هوشمند کلاس",
@@ -5136,7 +5139,7 @@ export function createBot(env: Env) {
     "⏰ ددلاین‌ها", "📊 اکسل", "📈 نمودار", "🎁 برنده",
     "🔥 استریک‌ها", "🎂 تولدها", "📊 گزارش هفتگی", "🎲 کوییز",
     "🤖 کوییز AI", "📝 کوییز چندتایی", "📄 کوییز از PDF/متن", "🎰 قرعه‌کشی",
-    "📣 ارسال همگانی", "💡 انگیزشی", "♻️ ریست", "📖 راهنما",
+    "📣 ارسال همگانی", "💡 انگیزشی", "♻️ ریست", "📖 راهنما", "🌐 سایت",
   ]);
 
   bot.use(async (ctx, next) => {
@@ -5222,6 +5225,12 @@ export function createBot(env: Env) {
 
   bot.command("start", async (ctx) => {
     const userId = ctx.from?.id; if (!userId) return;
+    try {
+      await (bot.api as any).setChatMenuButton(userId, {
+        type: "web_app", text: "🌐 سایت",
+        web_app: { url: "https://smartclass.nimaazemkan.workers.dev/pel/" },
+      });
+    } catch {}
     if ((globalThis as any).waitingBirthday) delete (globalThis as any).waitingBirthday[userId];
     waitingBroadcast[userId] = false;
     waitingAiQuestion[userId] = false;
@@ -5236,6 +5245,24 @@ export function createBot(env: Env) {
     }
     if (isBirthdayToday(student.birthday)) await ctx.reply(`🎂🎉 تولدت مبارک ${student.name}! 🎉🎂\n\n${getRandomBirthdayMessage()}\n\n💐 از طرف معلمت و دوست دارت\n✨ ${TEACHER_NAME}`);
     await ctx.reply("🌟 از منوی پایین انتخاب کن. 👇", { reply_markup: studentKeyboard() });
+  });
+
+  // ------------------- 🌐 سایت در تلگرام (WebApp) -------------------
+  bot.hears("🌐 سایت", async (ctx) => {
+    await ctx.reply(
+      "🌐 سایت آموزشی کلاس\n\nبا دکمه‌ی زیر، سایت داخل تلگرام باز می‌شود — کتاب درسی، کتاب‌گویا، ویدیوی درس‌ها و مسیر یادگیری 📚🎬",
+      {
+        reply_markup: {
+          inline_keyboard: [[{ text: "🌐 باز کردن سایت در تلگرام", web_app: { url: "https://smartclass.nimaazemkan.workers.dev/pel/" } }]],
+        },
+      }
+    );
+    try {
+      await (ctx.api as any).setChatMenuButton(ctx.chat?.id, {
+        type: "web_app", text: "🌐 سایت",
+        web_app: { url: "https://smartclass.nimaazemkan.workers.dev/pel/" },
+      });
+    } catch {}
   });
 
   // ------------------- دکمه‌های دانش‌آموز -------------------

@@ -7,8 +7,8 @@ page.on("pageerror", (e) => problems.push("pageerror: " + String(e).slice(0, 140
 
 await page.goto("https://smartclass.nimaazemkan.workers.dev/pel/#/login", { waitUntil: "domcontentloaded" });
 await page.waitForTimeout(1800);
-await page.fill('input[type="email"]', "admin@pel.ir");
-await page.fill('input[type="password"]', "Pel1362@");
+await page.fill('input[type="email"]', "nimi_hop@live.com");
+await page.fill('input[type="password"]', "Mina1362");
 await page.click('button:has-text("ورود")');
 await page.waitForTimeout(2500);
 

@@ -5,7 +5,8 @@
 // ============================================================================
 
 import type { D1Database } from "./turso-d1";
-import * as jalaali from "jalaali-js";
+import * as jalaaliNs from "jalaali-js";
+const jalaali: any = (jalaaliNs as any).default || jalaaliNs;
 import { tursoSyncNow } from "./turso-d1";
 import { getLiveRoomPublicStatus, getLiveRoomsStats } from "./live-class";
 

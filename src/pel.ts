@@ -1760,6 +1760,317 @@ export function pelInjectApiBase(html: string): string {
   } catch(e){}
   setInterval(tickIfChanged, 900);
 })();
+(function(){
+  var W = window, LRN = null, LRNp = null, wired = false;
+  function esc(t){ return String(t == null ? "" : t).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/\"/g,"&quot;"); }
+  function faNum(v){ var d = ["۰","۱","۲","۳","۴","۵","۶","۷","۸","۹"]; return String(v).replace(/[0-9]/g, function(x){ return d[+x]; }); }
+  function loadLRN(){
+    if (LRN) return Promise.resolve(LRN);
+    if (!LRNp) LRNp = fetch("data/learning.json", { cache: "force-cache" }).then(function(r){ if(!r.ok) throw new Error("lrn"); return r.json(); }).then(function(j){ LRN = j; return j; }).catch(function(){ LRNp = null; throw new Error("lrn"); });
+    return LRNp;
+  }
+  function LS(k, d){ try { var v = W.localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch(e){ return d; } }
+  function LSs(k, v){ try { W.localStorage.setItem(k, JSON.stringify(v)); } catch(e){} }
+  function prog(lid){ var p = LS("lrnProg", {}); return p[lid] || {}; }
+  function setProg(lid, patch){ var p = LS("lrnProg", {}); var cur = p[lid] || {}; for (var k in patch) cur[k] = patch[k]; p[lid] = cur; LSs("lrnProg", p); }
+  function addMistake(lid, q, a){ var m = LS("lrnMistakes", []); m.unshift({ q: q, a: a, l: lid, ts: Date.now() }); LSs("lrnMistakes", m.slice(0, 60)); }
+  function reviewUpd(card, lid, hard){
+    var r = LS("lrnReview", []), f = null;
+    for (var i = 0; i < r.length; i++) if (r[i].f === card.f) { f = r[i]; break; }
+    if (hard) { if (f) { f.due = Date.now(); f.iv = 1; } else r.push({ f: card.f, b: card.b, l: lid, iv: 1, due: Date.now() }); }
+    else { var iv = f ? Math.min((f.iv || 1) * 3, 30) : 1; if (f) { f.due = Date.now() + iv * 86400000; f.iv = iv; } else r.push({ f: card.f, b: card.b, l: lid, iv: 1, due: Date.now() + 86400000 }); }
+    LSs("lrnReview", r);
+  }
+  var CSS = "#lrn-panel{margin:14px auto 4px;max-width:860px;background:#fff;border:1px solid #c7d2fe;border-radius:16px;overflow:hidden;font-family:inherit;box-shadow:0 6px 22px rgba(30,64,175,.10);direction:rtl}" +
+    "#lrn-panel .lrn-top{background:linear-gradient(120deg,#0ea5e9,#4f46e5);color:#fff;padding:12px 16px;font-weight:800;font-size:16px}" +
+    "#lrn-panel .lrn-bar{height:8px;background:#e0e7ff;border-radius:99px;margin:8px 16px 0;overflow:hidden}" +
+    "#lrn-panel .lrn-bar i{display:block;height:100%;background:#22c55e;border-radius:99px;transition:width .3s}" +
+    "#lrn-panel .lrn-tabs{display:flex;gap:6px;padding:10px 12px 0;flex-wrap:wrap}" +
+    "#lrn-panel .lrn-tab{border:1px solid #c7d2fe;background:#f0f9ff;color:#075985;border-radius:999px;padding:7px 13px;font-size:13px;font-weight:700;cursor:pointer}" +
+    "#lrn-panel .lrn-tab.on{background:#0284c7;color:#fff;border-color:#0284c7}" +
+    "#lrn-panel .lrn-body{padding:14px 18px;max-height:520px;overflow:auto}" +
+    "#lrn-panel .lrn-card{border:1px solid #e2e8f0;border-radius:12px;padding:10px 14px;margin:8px 0;background:#f8fafc}" +
+    "#lrn-panel .lrn-card h4{margin:2px 0 6px;font-size:15px;color:#1e3a8a}" +
+    "#lrn-panel ol.lrn-steps{margin:6px 0 2px 20px;padding:0}" +
+    "#lrn-panel ol.lrn-steps li{margin:4px 0;font-size:14px;line-height:1.9}" +
+    "#lrn-panel .lrn-chip{display:inline-block;background:#e0e7ff;color:#3730a3;border-radius:8px;padding:2px 10px;font-size:12px;font-weight:700;margin:0 0 6px}" +
+    "#lrn-panel .lrn-btn{border:1px solid #cbd5e1;background:#fff;border-radius:10px;padding:7px 14px;font-size:13px;font-weight:700;cursor:pointer;margin:3px 3px 0}" +
+    "#lrn-panel .lrn-btn.g{background:#16a34a;color:#fff;border-color:#16a34a}" +
+    "#lrn-panel .lrn-btn.r{background:#dc2626;color:#fff;border-color:#dc2626}" +
+    "#lrn-panel .lrn-btn.b{background:#2563eb;color:#fff;border-color:#2563eb}" +
+    "#lrn-panel .lrn-opt{display:block;width:97%;text-align:right;border:1px solid #cbd5e1;background:#fff;border-radius:10px;padding:9px 12px;font-size:14px;cursor:pointer;margin:5px 0}" +
+    "#lrn-panel .lrn-opt.ok{background:#dcfce7;border-color:#16a34a}" +
+    "#lrn-panel .lrn-opt.no{background:#fee2e2;border-color:#dc2626}" +
+    "#lrn-panel .lrn-exp{background:#fef9c3;border-radius:8px;padding:8px 12px;font-size:13px;margin:6px 0}" +
+    "#lrn-panel .lrn-hint{background:#e0f2fe;border-radius:8px;padding:8px 12px;font-size:13px;margin:5px 0}" +
+    "#lrn-panel .lrn-goal li{margin:6px 0;font-size:14.5px;line-height:1.9}" +
+    "#lrn-panel .lrn-foot{border-top:1px dashed #cbd5e1;margin:10px 2px 2px;padding:8px 2px 2px;font-size:12.5px;color:#475569}" +
+    "#lrn-panel .lrn-quiz-score{background:#eff6ff;border-radius:10px;padding:10px 14px;font-weight:800;color:#1d4ed8;margin:8px 0}";
+  function ensureCss(){ if (wired) return; wired = true; var s = document.createElement("style"); s.textContent = CSS; document.head.appendChild(s); }
+  function stepState(lid, k){ var p = prog(lid); return (p.steps && p.steps[k]) ? 1 : 0; }
+  function markStep(lid, k){ var p = prog(lid); var st = p.steps || {}; if (!st[k]) { st[k] = 1; setProg(lid, { steps: st }); refreshBar(lid); } }
+  function stepsDone(lid){ var p = prog(lid), st = p.steps || {}, n = 0; for (var k in st) if (st[k]) n++; return n; }
+  function refreshBar(lid){
+    var bar = document.querySelector("#lrn-panel .lrn-bar i"), txt = document.getElementById("lrn-progtxt");
+    if (bar) bar.style.width = Math.round(stepsDone(lid) * 100 / 6) + "%";
+    if (txt) txt.textContent = "قدم‌های تکمیل‌شده: " + faNum(stepsDone(lid)) + " از ۶";
+  }
+  function headHtml(lid, L){
+    return "<div class='lrn-top'>🗺️ مسیر یادگیری — " + esc(L.subject || "") + (L.grade ? " " + esc(L.grade) : "") + " · درس " + faNum(L.n) + "</div>" +
+      "<div class='lrn-bar'><i style='width:" + Math.round(stepsDone(lid) * 100 / 6) + "%'></i></div>" +
+      "<div style='padding:4px 18px 0;font-size:12px;color:#475569' id='lrn-progtxt'>قدم‌های تکمیل‌شده: " + faNum(stepsDone(lid)) + " از ۶</div>" +
+      "<div class='lrn-tabs'>" +
+      ["goal|🎯 هدف", "dars|📖 درسنامه", "ex|💡 مثال‌ها", "pr|✏️ تمرین", "solve|📘 گام‌به‌گام", "quiz|📝 آزمونک", "rev|🔄 مرور"].map(function(t){
+        var p = t.split("|");
+        return "<button class='lrn-tab' data-t='" + p[0] + "'>" + p[1] + "</button>";
+      }).join("") + "</div><div class='lrn-body' id='lrn-body'></div>";
+  }
+  function goalHtml(lid, L){
+    var p = prog(lid);
+    return "<ul class='lrn-goal'>" + (L.goal || []).map(function(g, i){
+      return "<li>" + (stepState(lid, "goal") ? "✅ " : "🔹 ") + esc(g) + "</li>";
+    }).join("") + "</ul>" +
+    "<button class='lrn-btn g' data-act='markgoal'>خواندم و فهمیدم ✅</button>" +
+    "<div class='lrn-foot'>عنوان درس: <b>" + esc(L.title) + "</b></div>";
+  }
+  function darsHtml(lid, L){
+    var h = "";
+    (L.darsname || []).forEach(function(d){
+      h += "<div class='lrn-card'><h4>📌 " + esc(d.t) + "</h4><div style='font-size:14px;line-height:2'>" + esc(d.p) + "</div></div>";
+    });
+    if (L.story) h += "<div class='lrn-card'><h4>📖 نمای کلی متن درس</h4><div style='font-size:13.5px;line-height:2;color:#334155'>" + esc(L.story) + "</div></div>";
+    (L.ws || []).forEach(function(w){
+      h += "<div class='lrn-card'><h4>🖨️ " + esc(w.t) + "</h4><div style='font-size:13px;line-height:2'>" + esc(w.d) + "</div></div>";
+    });
+    h += "<button class='lrn-btn g' data-act='markdars'>درسنامه را خواندم ✅</button>";
+    return h;
+  }
+  function exHtml(lid, L){
+    var h = "";
+    (L.examples || []).forEach(function(x, i){
+      h += "<div class='lrn-card'><h4>💡 مثال " + faNum(i + 1) + ": " + esc(x.q) + "</h4>" +
+        "<button class='lrn-btn b' data-act='exshow' data-i='" + i + "'>قدم‌به‌قدم حل کن 🔍</button>" +
+        "<div id='lrn-ex-" + i + "' style='display:none'><ol class='lrn-steps'>" +
+        (x.steps || []).map(function(s){ return "<li>" + esc(s) + "</li>"; }).join("") +
+        "</ol><div class='lrn-exp'>✅ " + esc(x.answer) + "</div></div></div>";
+    });
+    if (!(L.examples || []).length) h = "<p style='color:#64748b'>برای این درس مثالی ثبت نشده است.</p>";
+    h += "<button class='lrn-btn g' data-act='markex'>مثال‌ها را دیدم ✅</button>";
+    return h;
+  }
+  function prHtml(lid, L){
+    var h = "";
+    (L.practice || []).forEach(function(x, i){
+      h += "<div class='lrn-card'><span class='lrn-chip'>" + (x.level >= 3 ? "🔴 سخت" : (x.level == 2 ? "🟠 متوسط" : "🟢 آسان")) + "</span>" +
+        "<h4>✏️ " + esc(x.q) + "</h4>";
+      if (x.type === "mcq") {
+        (x.options || []).forEach(function(o, j){
+          h += "<button class='lrn-opt' data-act='prans' data-i='" + i + "' data-j='" + j + "'>" + esc(o) + "</button>";
+        });
+      }
+      h += "<div id='lrn-prh-" + i + "'></div>" +
+        "<button class='lrn-btn' data-act='prhint' data-i='" + i + "'>💡 راهنمایی بگیر</button>" +
+        (x.type !== "mcq" ? "<button class='lrn-btn b' data-act='prshow' data-i='" + i + "'>نمایش پاسخ</button>" : "") +
+        "<div id='lrn-prf-" + i + "'></div></div>";
+    });
+    if (!(L.practice || []).length) h = "<p style='color:#64748b'>تمرینی ثبت نشده است.</p>";
+    return h;
+  }
+  function solveHtml(lid, L){
+    var h = "";
+    (L.solve || []).forEach(function(x, i){
+      h += "<div class='lrn-card'><h4>📘 " + esc(x.q) + "</h4><ol class='lrn-steps'>" +
+        (x.steps || []).map(function(s){ return "<li>" + esc(s) + "</li>"; }).join("") +
+        "</ol><div class='lrn-exp'>✅ " + esc(x.answer) + "</div></div>";
+    });
+    if (!(L.solve || []).length) h = "<p style='color:#64748b'>حل قدم‌به‌قدم برای این درس ثبت نشده است.</p>";
+    h += "<button class='lrn-btn g' data-act='marksolve'>گام‌به‌گام را دیدم ✅</button>";
+    return h;
+  }
+  function quizHtml(lid, L){
+    var h = "<div class='lrn-quiz-score' id='lrn-qscore'>آزمونک درس — هر سؤال یک امتیاز 🎯</div>";
+    (L.quiz || []).forEach(function(x, i){
+      h += "<div class='lrn-card'><h4>📝 سؤال " + faNum(i + 1) + ": " + esc(x.q) + "</h4>";
+      if (x.options) {
+        (x.options || []).forEach(function(o, j){
+          h += "<button class='lrn-opt' data-act='qans' data-i='" + i + "' data-j='" + j + "'>" + esc(o) + "</button>";
+        });
+      } else {
+        h += "<button class='lrn-btn b' data-act='qshow' data-i='" + i + "'>نمایش پاسخ</button>";
+      }
+      h += "<div id='lrn-qf-" + i + "'></div></div>";
+    });
+    h += "<button class='lrn-btn' data-act='qagain'>🔄 آزمونک را دوباره بدهم</button>";
+    return h;
+  }
+  function revHtml(lid, L){
+    var r = LS("lrnReview", []), due = 0, now = Date.now();
+    r.forEach(function(c){ if (c.due <= now) due++; });
+    var h = "<div class='lrn-card'><h4>🔄 مرور هوشمند</h4><div style='font-size:13.5px;line-height:2'>کارت‌های امروز برای مرور: <b>" + faNum(due) + "</b> کارت<br>با «بلدم ✅» کارت به روزهای آینده می‌رود و با «سخت بود 🔁» امروز دوباره نمایش داده می‌شود.</div></div>";
+    var cards = (L.cards || []).slice(0, 8);
+    if (!cards.length) h += "<p style='color:#64748b'>کارت مروری برای این درس نیست.</p>";
+    cards.forEach(function(c, i){
+      h += "<div class='lrn-card'><h4>🃏 " + esc(c.f) + "</h4>" +
+        "<button class='lrn-btn b' data-act='revshow' data-i='" + i + "'>نمایش پاسخ</button>" +
+        "<div id='lrn-rv-" + i + "' style='display:none'><div class='lrn-exp'>" + esc(c.b) + "</div>" +
+        "<button class='lrn-btn g' data-act='revok' data-i='" + i + "'>بلدم ✅</button>" +
+        "<button class='lrn-btn r' data-act='revhard' data-i='" + i + "'>سخت بود 🔁</button></div></div>";
+    });
+    var m = LS("lrnMistakes", []);
+    h += "<div class='lrn-foot'>📊 پیشرفت من: <b id='lrn-progtxt2'>" + faNum(stepsDone(lid)) + " از ۶ قدم</b> · دفترچه‌ی اشتباهاتم: <b>" + faNum(m.length) + "</b> مورد " +
+      "<button class='lrn-btn' data-act='mistakes'>دفترچه را ببینم</button><div id='lrn-mist' style='display:none'></div></div>";
+    return h;
+  }
+  function render(lid, L, t){
+    var body = document.getElementById("lrn-body");
+    if (!body) return;
+    var tabs = document.querySelectorAll("#lrn-panel .lrn-tab");
+    for (var i = 0; i < tabs.length; i++) tabs[i].classList.toggle("on", tabs[i].getAttribute("data-t") === t);
+    var fn = { goal: goalHtml, dars: darsHtml, ex: exHtml, pr: prHtml, solve: solveHtml, quiz: quizHtml, rev: revHtml }[t] || goalHtml;
+    body.innerHTML = fn(lid, L);
+    body.scrollTop = 0;
+    if (t === "goal") markStep(lid, "goal");
+    if (t === "dars") markStep(lid, "dars");
+  }
+  function scoreQuiz(lid){
+    var st = window.__lrnQ || {};
+    var total = (LRN[lid].quiz || []).length, ok = 0;
+    for (var k in st) if (st[k] === 1) ok++;
+    var el = document.getElementById("lrn-qscore");
+    var pr = prog(lid);
+    var best = Math.max(pr.quizBest || 0, Math.round(ok * 100 / Math.max(total, 1)));
+    setProg(lid, { quizBest: best, quizTries: (pr.quizTries || 0) });
+    if (el) el.innerHTML = "🎯 نتیجه‌ی آزمونک: <b>" + faNum(ok) + " از " + faNum(total) + "</b> درست — بهترین نمره‌ی شما: %" + faNum(best);
+    markStep(lid, "quiz");
+  }
+  function handler(e){
+    var t = e.target;
+    if (!t || !t.getAttribute) return;
+    var act = t.getAttribute("data-act"), tt = t.getAttribute("data-t");
+    var seg = (W.location.hash || "").split("/");
+    if (seg.length < 3 || seg[1] !== "lessons") return;
+    var lid = seg[2], L = LRN ? LRN[lid] : null;
+    if (!L) return;
+    if (tt) { render(lid, L, tt); return; }
+    if (!act) return;
+    var i = parseInt(t.getAttribute("data-i") || "-1", 10), j = parseInt(t.getAttribute("data-j") || "-1", 10);
+    if (act === "markgoal") { markStep(lid, "goal"); t.textContent = "ثبت شد ✅"; }
+    else if (act === "markdars") { markStep(lid, "dars"); t.textContent = "ثبت شد ✅"; }
+    else if (act === "markex") { markStep(lid, "ex"); t.textContent = "ثبت شد ✅"; }
+    else if (act === "marksolve") { markStep(lid, "solve"); t.textContent = "ثبت شد ✅"; }
+    else if (act === "exshow") {
+      var d = document.getElementById("lrn-ex-" + i);
+      if (d) { d.style.display = d.style.display === "none" ? "block" : "none"; markStep(lid, "ex"); }
+    }
+    else if (act === "prhint") {
+      var x = L.practice[i], box = document.getElementById("lrn-prh-" + i);
+      if (box && x) {
+        var shown = box.getAttribute("data-n") || "0", n = parseInt(shown, 10);
+        if (n < (x.hints || []).length) {
+          box.insertAdjacentHTML("beforeend", "<div class='lrn-hint'>💡 راهنمایی " + faNum(n + 1) + ": " + esc(x.hints[n]) + "</div>");
+          box.setAttribute("data-n", String(n + 1));
+        }
+      }
+    }
+    else if (act === "prshow") {
+      var x2 = L.practice[i];
+      var f = document.getElementById("lrn-prf-" + i);
+      if (f && x2) f.innerHTML = "<div class='lrn-exp'>✅ " + esc(x2.answer) + "</div>" +
+        "<button class='lrn-btn g' data-act='prok' data-i='" + i + "'>بلدم ✅</button>" +
+        "<button class='lrn-btn r' data-act='prbad' data-i='" + i + "'>اشتباه شد ❌</button>";
+    }
+    else if (act === "prans") {
+      var x3 = L.practice[i], f3 = document.getElementById("lrn-prf-" + i);
+      var right = (x3.options || [])[j] === x3.answer;
+      var opts = document.querySelectorAll("#lrn-body .lrn-card")[i].querySelectorAll(".lrn-opt");
+      for (var k = 0; k < opts.length; k++) {
+        if ((x3.options || [])[k] === x3.answer) opts[k].classList.add("ok");
+        else if (k === j) opts[k].classList.add("no");
+        opts[k].disabled = true;
+      }
+      if (f3) f3.innerHTML = (right ? "<div class='lrn-exp'>✅ آفرین! پاسخ درست است.</div>" : "<div class='lrn-exp'>❌ پاسخ درست: " + esc(x3.answer) + "</div>") +
+        (right ? "" : "<button class='lrn-btn r' data-act='prbad' data-i='" + i + "'>اشتباه شد ❌</button>");
+      if (!right) addMistake(lid, x3.q, x3.answer);
+      markStep(lid, "pr");
+    }
+    else if (act === "prok") { markStep(lid, "pr"); t.parentNode.innerHTML = "<div class='lrn-exp'>ثبت شد ✅</div>"; }
+    else if (act === "prbad") {
+      var x4 = L.practice[i];
+      addMistake(lid, x4.q, x4.answer); markStep(lid, "pr");
+      t.parentNode.innerHTML = "<div class='lrn-exp'>در دفترچه‌ی اشتباهات ثبت شد 📓 — دوباره تلاش کن!</div>";
+    }
+    else if (act === "qans") {
+      var q = L.quiz[i], f4 = document.getElementById("lrn-qf-" + i);
+      var ok2 = q.correct === j;
+      var opts2 = document.querySelectorAll("#lrn-body .lrn-card")[i].querySelectorAll(".lrn-opt");
+      for (var k2 = 0; k2 < opts2.length; k2++) {
+        if (k2 === q.correct) opts2[k2].classList.add("ok");
+        else if (k2 === j) opts2[k2].classList.add("no");
+        opts2[k2].disabled = true;
+      }
+      window.__lrnQ = window.__lrnQ || {};
+      window.__lrnQ[i] = ok2 ? 1 : 0;
+      if (f4) f4.innerHTML = "<div class='lrn-exp'>" + (ok2 ? "✅ درست!" : "❌ نادرست — ") + esc(q.explain || "") + "</div>";
+      if (!ok2) addMistake(lid, q.q, (q.options || [])[q.correct]);
+      scoreQuiz(lid);
+    }
+    else if (act === "qshow") {
+      var q2 = L.quiz[i], f5 = document.getElementById("lrn-qf-" + i);
+      window.__lrnQ = window.__lrnQ || {};
+      window.__lrnQ[i] = 1;
+      if (f5) f5.innerHTML = "<div class='lrn-exp'>✅ " + esc(q2.explain || "") + "</div>";
+      scoreQuiz(lid);
+    }
+    else if (act === "qagain") { window.__lrnQ = {}; render(lid, L, "quiz"); }
+    else if (act === "revshow") {
+      var d2 = document.getElementById("lrn-rv-" + i);
+      if (d2) d2.style.display = "block";
+    }
+    else if (act === "revok") {
+      reviewUpd(L.cards[i], lid, false);
+      t.parentNode.innerHTML = "<div class='lrn-exp'>به مرورهای آینده رفت ✅</div>";
+    }
+    else if (act === "revhard") {
+      reviewUpd(L.cards[i], lid, true);
+      t.parentNode.innerHTML = "<div class='lrn-exp'>امروز دوباره مرور می‌شود 🔁</div>";
+    }
+    else if (act === "mistakes") {
+      var box2 = document.getElementById("lrn-mist");
+      if (!box2) return;
+      if (box2.style.display === "block") { box2.style.display = "none"; return; }
+      var m2 = LS("lrnMistakes", []), hh = "";
+      m2.slice(0, 10).forEach(function(mm){
+        hh += "<div class='lrn-card'><h4>❌ " + esc(mm.q) + "</h4><div class='lrn-exp'>✅ " + esc(mm.a) + "</div></div>";
+      });
+      box2.innerHTML = hh || "<div style='color:#16a34a'>هیچ اشتباهی ثبت نشده — آفرین! 🌟</div>";
+      box2.style.display = "block";
+    }
+  }
+  function tick2(){
+    var seg = (W.location.hash || "").split("/");
+    if (seg.length < 3 || seg[1] !== "lessons") return;
+    var lid = seg[2];
+    var old = document.getElementById("lrn-panel");
+    if (old && old.getAttribute("data-key") === lid) return;
+    if (old) old.remove();
+    loadLRN().then(function(j){
+      var L = j[lid];
+      if (!L) return;
+      ensureCss();
+      var el = document.createElement("section");
+      el.id = "lrn-panel";
+      el.setAttribute("data-key", lid);
+      el.innerHTML = headHtml(lid, L);
+      el.onclick = handler;
+      var main = document.querySelector("main") || document.body;
+      main.insertBefore(el, main.firstChild);
+      window.__lrnQ = {};
+      render(lid, L, "goal");
+    }).catch(function(){});
+  }
+  setInterval(tick2, 1200);
+  setTimeout(tick2, 600);
+})();
 </script>`;
   return html.replace("</head>", shim + "</head>");
 }

@@ -1,7 +1,8 @@
 /* rev: bulk-audio-upload 1405-10-23 */
 import type { D1Database } from "./turso-d1";
 import { Bot, Context, webhookCallback, InputFile, Keyboard, InlineKeyboard } from "grammy";
-import * as jalaali from "jalaali-js";
+import * as jalaaliNs from "jalaali-js";
+const jalaali: any = (jalaaliNs as any).default || jalaaliNs;
 import { handleLiveClassRequest, getLiveRoomPublicStatus } from "./live-class";
 import { LIVE_CLASS_CSS, LIVE_CLASS_JS } from "./live-class-client";
 import {

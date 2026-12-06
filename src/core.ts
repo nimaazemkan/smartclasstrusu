@@ -1,3 +1,4 @@
+/* rev: bulk-audio-upload 1405-10-23 */
 import type { D1Database } from "./turso-d1";
 import { Bot, Context, webhookCallback, InputFile, Keyboard, InlineKeyboard } from "grammy";
 import * as jalaali from "jalaali-js";

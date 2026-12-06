@@ -1,0 +1,20 @@
+import { chromium } from "playwright";
+const browser = await chromium.launch({ args: ["--no-sandbox"] });
+const page = await (await browser.newContext()).newPage();
+await page.goto("https://smartclass.nimaazemkan.workers.dev/pel/#/login", { waitUntil: "domcontentloaded" });
+await page.waitForTimeout(1500);
+await page.fill('input[type="email"], input[name="email"]', "nimi_hop@live.com");
+await page.fill('input[type="password"], input[name="password"]', "Mina1362");
+await page.click('button:has-text("ورود")');
+await page.waitForTimeout(2500);
+console.log("AFTER LOGIN URL:", page.url());
+const text = await page.evaluate(() => document.body.innerText.slice(0, 600));
+console.log("DASH TEXT:", text);
+const links = await page.evaluate(() => [...document.querySelectorAll("a")].map(a => (a.getAttribute("href") || "") + " | " + (a.textContent || "").trim().slice(0, 50)));
+console.log("DASH LINKS:\n" + links.join("\n").slice(0, 2000));
+// برو به درس‌ها
+await page.goto("https://smartclass.nimaazemkan.workers.dev/pel/#/grades", { waitUntil: "domcontentloaded" });
+await page.waitForTimeout(2000);
+const links2 = await page.evaluate(() => [...document.querySelectorAll("a")].map(a => (a.getAttribute("href") || "") + " | " + (a.textContent || "").trim().slice(0, 50)));
+console.log("\nGRADES LINKS:\n" + links2.join("\n").slice(0, 2500));
+await browser.close();

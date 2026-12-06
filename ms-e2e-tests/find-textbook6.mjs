@@ -1,0 +1,10 @@
+import { chromium } from "playwright";
+const browser = await chromium.launch({ args: ["--no-sandbox"] });
+const page = await (await browser.newContext()).newPage();
+await page.goto("https://smartclass.nimaazemkan.workers.dev/pel/#/sample-exams", { waitUntil: "domcontentloaded" });
+await page.waitForTimeout(2500);
+const text = await page.evaluate(() => document.body.innerText.slice(0, 1200));
+console.log("SAMPLE-EXAMS:\n" + text);
+const links = await page.evaluate(() => [...document.querySelectorAll("a")].map(a => (a.getAttribute("href") || "") + " | " + (a.textContent || "").trim().slice(0, 55)));
+console.log("\nLINKS:\n" + links.filter(l => l.includes("sample") || l.includes("pdf") || l.includes("کتاب")).join("\n").slice(0, 1500));
+await browser.close();

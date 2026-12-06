@@ -126,22 +126,34 @@ export async function pelGet(collection: string): Promise<any[]> {
 }
 export async function pelPut(collection: string, items: any[]): Promise<void> {
   if (!ensured) { await ensurePelTables(); ensured = true; }
-  const rs = await DB.prepare("SELECT DISTINCT item_id FROM pel_items WHERE collection = ?").bind(collection).all();
-  const existing = new Set((rs.results || []).map((r: any) => String(r.item_id)));
+  const rs = await DB.prepare("SELECT item_id, part, data FROM pel_items WHERE collection = ? ORDER BY item_id, part").bind(collection).all();
+  const byId = new Map<string, string[]>();
+  for (const r of (rs.results || []) as Row[]) {
+    const arr = byId.get(String(r.item_id)) || [];
+    arr[Number(r.part) || 0] = String(r.data);
+    byId.set(String(r.item_id), arr);
+  }
   const seen = new Set<string>();
   let seq = 0;
   for (const item of items || []) {
     const id = String(item && item.id != null ? item.id : "row" + seq);
     seen.add(id);
     const json = JSON.stringify(item);
+    const oldJoined = (byId.get(id) || []).join("");
+    // آیتم بدون تغییر → هیچ نوشتنی نکن (سقف ۵۰ زیردرخواست Worker در هر فراخوانی)
+    if (oldJoined === json) { seq++; continue; }
     const parts: string[] = [];
     for (let i = 0; i < json.length; i += CHUNK) parts.push(json.slice(i, i + CHUNK));
     for (let p = 0; p < parts.length; p++) {
       await DB.prepare("INSERT OR REPLACE INTO pel_items (collection, item_id, seq, part, data) VALUES (?, ?, ?, ?, ?)").bind(collection, id, seq, p, parts[p]).run();
     }
+    const oldN = (byId.get(id) || []).length;
+    if (oldN > parts.length) {
+      await DB.prepare("DELETE FROM pel_items WHERE collection = ? AND item_id = ? AND part >= ?").bind(collection, id, parts.length).run();
+    }
     seq++;
   }
-  for (const id of existing) {
+  for (const id of byId.keys()) {
     if (!seen.has(id)) await DB.prepare("DELETE FROM pel_items WHERE collection = ? AND item_id = ?").bind(collection, id).run();
   }
 }
@@ -415,7 +427,7 @@ export async function buildReport(u: Row | null): Promise<Row | null> {
 // ==================== روتر اصلی (پورت route() پایتون) ====================
 export async function pelHandle(
   method: string, P: string, Q: Record<string, string>,
-  B: Record<string, any>, F: Record<string, any>
+  B: Record<string, any>, _H: Record<string, any>, F: Record<string, any>
 ): Promise<PelResp> {
   const M = method.toUpperCase();
   const authorization = Q.__auth || "";
@@ -1408,6 +1420,8 @@ export async function pelHandle(
     const e = need("admin"); if (e) return e;
     const fl = F.audioFile;
     if (!fl || !fl.bytes) return [400, { error: "لطفاً یک فایل صوتی معتبر انتخاب کنید." }];
+    const MAXA = 22 * 1024 * 1024;
+    if (fl.bytes.length > MAXA) return [400, { error: "حجم فایل صوتی نباید بیشتر از ۲۲ مگابایت باشد؛ لطفاً فایل را با نرخ بیت پایین‌تر ضبط یا فشرده کنید و دوباره تلاش نمایید." }];
     const lid = String(B.lessonId || "");
     if (!lid) return [400, { error: "شناسه درس (lessonId) الزامی است." }];
     const ct = await content();
@@ -1418,9 +1432,35 @@ export async function pelHandle(
     const safe = String(fl.name || "file.mp3").replace(/[^A-Za-z0-9._-]/g, "");
     const fname = "audio-" + lid.replace(/[^a-z0-9-]/g, "") + (sectionId ? "-" + sectionId.replace(/[^a-z0-9-]/g, "") : "") + "-" + Math.floor(Date.now() / 1000) + "-" + safe;
     const bytes: Uint8Array = fl.bytes;
-    let bin = "";
-    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-    await DB.prepare("INSERT OR REPLACE INTO pel_audio (name, mime, data) VALUES (?, ?, ?)").bind(fname, fl.type || "audio/mpeg", btoa(bin)).run();
+    // base64 سریع و قطعه‌قطعه (حلقه‌ی کاراکتری قدیمی برای فایل‌های بزرگ Worker را می‌کشت)
+    const bParts: string[] = [];
+    const ENC = 24576;
+    for (let i = 0; i < bytes.length; i += ENC) {
+      const end = Math.min(i + ENC, bytes.length);
+      let s = "";
+      for (let j = i; j < end; j += 8192) {
+        const e2 = Math.min(j + 8192, end);
+        s += String.fromCharCode.apply(null, Array.from(bytes.subarray(j, e2)) as any);
+      }
+      bParts.push(btoa(s));
+    }
+    const b64 = bParts.join("");
+    const ROWC = 2000000;
+    const nRows = Math.max(1, Math.ceil(b64.length / ROWC));
+    const mimeS = fl.type || "audio/mpeg";
+    // دسته‌ای ۴ ردیف در هر INSERT (سقف ۵۰ زیردرخواست Worker در هر فراخوانی)
+    try {
+      for (let p = 0; p < nRows; p += 4) {
+        const grp: string[] = [];
+        for (let k = p; k < Math.min(p + 4, nRows); k++) grp.push(b64.slice(k * ROWC, (k + 1) * ROWC));
+        const vals = grp.map(() => "(?, ?, ?)").join(",");
+        const binds: any[] = [];
+        grp.forEach((d, k) => { binds.push(fname + "#p" + String(p + k).padStart(4, "0"), mimeS, d); });
+        await DB.prepare("INSERT OR REPLACE INTO pel_audio (name, mime, data) VALUES " + vals).bind(...binds).run();
+      }
+    } catch (e) {
+      return [500, { error: "DBERR " + String(e).slice(0, 150) }];
+    }
     const url = "/media/pel-audio/" + fname;
     const meta = { url, fileName: fl.name, fileSize: bytes.length, mimeType: fl.type || "audio/mpeg", uploadedAt: nowIso(), uploadedByAdminId: me!.id, uploadedByAdminName: me!.fullName };
     let attached = false;
@@ -1447,6 +1487,7 @@ export async function pelHandle(
     const rmAudio = async (u: string): Promise<void> => {
       const fname = u.split("/").pop() || "";
       await DB.prepare("DELETE FROM pel_audio WHERE name = ?").bind(fname).run();
+      await DB.prepare("DELETE FROM pel_audio WHERE name LIKE ?").bind(fname + "#p%").run();
     };
     if (sectionId && Array.isArray(lesson.sections)) {
       for (const sec of lesson.sections) {
@@ -1489,12 +1530,32 @@ export async function pelServeFile(path: string): Promise<Response | null> {
 }
 export async function pelServeAudio(name: string): Promise<Response | null> {
   if (!ensured) { await ensurePelTables(); ensured = true; }
-  const row = await DB.prepare("SELECT mime, data FROM pel_audio WHERE name = ?").bind(name).first();
-  if (!row) return null;
-  const raw = atob(String(row.data));
-  const bytes = new Uint8Array(raw.length);
-  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
-  return new Response(bytes, { headers: { "content-type": String(row.mime || "audio/mpeg"), "cache-control": "public, max-age=86400" } });
+  const one = await DB.prepare("SELECT mime, data FROM pel_audio WHERE name = ?").bind(name).first();
+  let mime = "audio/mpeg";
+  let parts: string[] = [];
+  if (one) { mime = String(one.mime || mime); parts = [String(one.data)]; }
+  else {
+    const rs = await DB.prepare("SELECT mime, data FROM pel_audio WHERE name LIKE ? ORDER BY name").bind(name + "#p%").all();
+    const rows = (rs.results || []) as any[];
+    if (!rows.length) return null;
+    mime = String(rows[0].mime || mime);
+    parts = rows.map((r) => String(r.data));
+  }
+  // رمزگشایی قطعه‌قطعه (بدون حلقه‌ی کاراکتری غول‌پیکر)
+  let total = 0; const arrs: Uint8Array[] = [];
+  for (const p of parts) {
+    const raw = atob(p);
+    const u = new Uint8Array(raw.length);
+    for (let i = 0; i < raw.length; i += 8192) {
+      const e = Math.min(i + 8192, raw.length);
+      for (let j = i; j < e; j++) u[j] = raw.charCodeAt(j);
+    }
+    arrs.push(u); total += u.length;
+  }
+  const bytes = new Uint8Array(total);
+  let off = 0;
+  for (const a of arrs) { bytes.set(a, off); off += a.length; }
+  return new Response(bytes, { headers: { "content-type": String(mime || "audio/mpeg"), "cache-control": "public, max-age=86400" } });
 }
 
 // تزریق پایه‌ی API + polyfill صوتی داخل index.html

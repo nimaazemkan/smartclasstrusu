@@ -1504,6 +1504,24 @@ export async function pelHandle(
     return [200, { ok: true, message: "فایل کتاب گویا با موفقیت حذف گردید." }];
   }
 
+  // ---------- 📊 پیشرفت یادگیری (همگام‌سازی دستگاه‌ها) ----------
+  if (P === "/progress" && M === "GET") {
+    const e = need(); if (e) return e;
+    const rows = ((await pelGet("progress")) || []) as Row[];
+    const r: any = rows.find((x: any) => x.id === me!.id);
+    return [200, { progress: r ? (r.data || {}) : {} }];
+  }
+  if (P === "/progress" && M === "POST") {
+    const e = need(); if (e) return e;
+    const rows = ((await pelGet("progress")) || []) as Row[];
+    let r: any = rows.find((x: any) => x.id === me!.id);
+    const patch = (B && B.progress) || {};
+    if (!r) { r = { id: me!.id, data: {} } as any; rows.push(r); }
+    r.data = Object.assign({}, r.data || {}, patch);
+    await pelPut("progress", rows);
+    return [200, { ok: true }];
+  }
+
   // ---------- 🎬 ویدیوی آموزشی درس ----------
   {
     const vm = /^\/lesson-video\/([^/]+)$/.exec(P);
@@ -2311,6 +2329,12 @@ export function pelInjectApiBase(html: string): string {
   #ux-jump .ux-chip{border:1px solid #d8d2f0;background:#fff;color:#3730a3;font-size:12.5px;font-weight:700;border-radius:999px;padding:6px 12px;cursor:pointer;transition:.16s}
   #ux-jump .ux-chip:hover{background:#eef2ff;transform:translateY(-1px)}
   #ux-jump .ux-label{font-size:11.5px;color:#64748b;font-weight:700;margin-inline-end:2px}
+  .pm-mean{display:block;background:linear-gradient(180deg,#fef9c3,#fef3c7);border-inline-start:4px solid #f59e0b;border-radius:10px;padding:8px 12px;margin:6px 2px;font-size:13.5px;line-height:2;color:#78350f;font-weight:600}
+  .pm-gosh{display:block;background:linear-gradient(180deg,#dcfce7,#d1fae5);border-inline-start:4px solid #16a34a;border-radius:10px;padding:8px 12px;margin:6px 2px;font-size:13.5px;line-height:2;color:#14532d;font-weight:600}
+  .pm-ans{display:block;background:#e0f2fe;border-radius:9px;padding:6px 12px;margin:5px 2px;font-size:13.5px;color:#075985;font-weight:700}
+  .ux-badge{display:inline-flex;align-items:center;justify-content:center;min-width:30px;height:30px;border-radius:10px;background:linear-gradient(120deg,#4f46e5,#7c3aed);color:#fff;font-size:15px;font-weight:800;margin-inline-end:8px;box-shadow:0 4px 12px rgba(79,70,229,.28)}
+  #lrn-panel,#ktb-panel{max-width:860px}
+  .lesson-page,.comments-section{max-width:860px;margin-inline:auto!important}
   @media (max-width:900px){#ux-search{width:150px}#ux-jump{top:56px}}
 </style>
 <script>
@@ -2347,6 +2371,19 @@ export function pelInjectApiBase(html: string): string {
     wrap.id = "ux-search-wrap";
     wrap.innerHTML = "<input id='ux-search' type='text' placeholder='🔍 جست‌وجوی درس یا بخش…' autocomplete='off' /><span id='ux-sicon'>⌕</span><div id='ux-results'></div>";
     inner.appendChild(wrap);
+    try {
+      if (!document.querySelector("link[rel=manifest]")) {
+        var lk = document.createElement("link");
+        lk.rel = "manifest";
+        lk.href = "manifest.json";
+        document.head.appendChild(lk);
+        var meta = document.createElement("meta");
+        meta.name = "theme-color";
+        meta.content = "#4f46e5";
+        document.head.appendChild(meta);
+      }
+      if (W.navigator && W.navigator.serviceWorker) W.navigator.serviceWorker.register("sw.js").catch(function(){});
+    } catch(e){}
     var input = document.getElementById("ux-search");
     var box = document.getElementById("ux-results");
     var sel = -1, items = [];
@@ -2429,7 +2466,82 @@ export function pelInjectApiBase(html: string): string {
       if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
     });
   }
-  function tick3(){ try { build(); jump(); } catch(e){} }
+  function processMean(){
+    var els = document.querySelectorAll("main p, main div, main li, main span");
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      if (el.getAttribute("data-pm")) continue;
+      if (el.children.length > 2) continue;
+      var t = el.innerText || el.textContent || "";
+      if (t.indexOf("📝 معنی") < 0 && t.indexOf("✅ پاسخ") < 0) continue;
+      if ((el.innerText || "").length > 4000) continue;
+      var lines = t.split("\\n");
+      var needs = false;
+      for (var j = 0; j < lines.length; j++) if (lines[j].indexOf("📝 معنی") >= 0 || lines[j].indexOf("✅ پاسخ") >= 0) { needs = true; break; }
+      if (!needs) continue;
+      var h = "";
+      for (var k = 0; k < lines.length; k++) {
+        var ln = lines[k];
+        if (!ln.trim()) { h += "<br/>"; continue; }
+        if (ln.indexOf("📝 معنی") >= 0) h += "<span class='pm-mean'>" + esc(ln) + "</span>";
+        else if (ln.indexOf("✅ پاسخ") >= 0) h += "<span class='pm-ans'>" + esc(ln) + "</span>";
+        else if (ln.indexOf("👂") === 0 || ln.indexOf("داستانِ شنیداری") >= 0) h += "<span class='pm-gosh'>" + esc(ln) + "</span>";
+        else h += "<span style='display:block'>" + esc(ln) + "</span>";
+      }
+      el.innerHTML = h;
+      el.setAttribute("data-pm", "1");
+    }
+  }
+  function faNum(v){ var d = ["۰","۱","۲","۳","۴","۵","۶","۷","۸","۹"]; return String(v).replace(/[0-9]/g, function(x){ return d[+x]; }); }
+  function lsGet(k, d){ try { var v = JSON.parse(W.localStorage.getItem(k)); return v || d; } catch(e){ return d; } }
+  var lastPush = "";
+  function pushProg(){
+    var tok = W.localStorage.getItem("accessToken");
+    if (!tok) return;
+    var snap = W.localStorage.getItem("lrnProg") || "" + (W.localStorage.getItem("lrnMistakes") || "");
+    if (snap === lastPush) return;
+    lastPush = snap;
+    try {
+      fetch("../api/pel/progress", {
+        method: "POST", headers: { "Content-Type": "application/json", "Authorization": "Bearer " + tok },
+        body: JSON.stringify({ progress: lsGet("lrnProg", {}) })
+      }).catch(function(){});
+    } catch(e){}
+  }
+  function rcard(t, v){
+    return "<div style='flex:1 1 150px;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:14px 16px;box-shadow:0 1px 2px rgba(20,24,50,.05)'>" +
+      "<div style='font-size:12.5px;color:#64748b;font-weight:700'>" + t + "</div>" +
+      "<div style='font-size:24px;font-weight:800;color:#1e3a8a;margin-top:4px'>" + v + "</div></div>";
+  }
+  function dashReport(){
+    var h = W.location.hash || "";
+    if (h && h !== "#/" && h !== "#" && h !== "#/dashboard" && h !== "#/home") return;
+    var dash = document.querySelector(".dashboard");
+    if (!dash || document.getElementById("ux-report")) return;
+    var prog = lsGet("lrnProg", {}), mist = lsGet("lrnMistakes", []), rev = lsGet("lrnReview", []);
+    var nL = 0, nS = 0, qb = 0, qn = 0, due = 0, now = Date.now();
+    for (var k in prog) {
+      nL++;
+      var st = prog[k].steps || {};
+      for (var s in st) if (st[s]) nS++;
+      if (prog[k].quizBest != null) { qb += Number(prog[k].quizBest) || 0; qn++; }
+    }
+    for (var i = 0; i < rev.length; i++) if (rev[i].due <= now) due++;
+    var avg = qn ? Math.round(qb / qn) : 0;
+    var el = document.createElement("section");
+    el.id = "ux-report";
+    el.className = "dashboard-section";
+    el.innerHTML = "<div class='card-header-row'><h2>📊 گزارش پیشرفت یادگیری</h2></div>" +
+      "<div style='display:flex;gap:10px;flex-wrap:wrap;margin-top:10px'>" +
+      rcard("📚 درس‌های آغازشده", faNum(nL)) + rcard("✅ قدم‌های تکمیل‌شده", faNum(nS)) +
+      rcard("📝 میانگین آزمونک‌ها", "%" + faNum(avg)) + rcard("📓 اشتباه‌ها برای مرور", faNum(mist.length)) +
+      rcard("🔄 کارت‌های امروز", faNum(due)) + "</div>" +
+      "<div style='margin-top:10px;font-size:13px;color:#64748b;line-height:2'>این گزارش از فعالیت یادگیری فرزند شما ساخته می‌شود. برای جزئیات هر درس، به صفحه‌ی درس و تب «🔄 مرور» بروید.</div>";
+    var qa = dash.querySelector(".quick-actions-bar");
+    if (qa && qa.parentNode === dash && qa.nextSibling) dash.insertBefore(el, qa.nextSibling);
+    else dash.appendChild(el);
+  }
+  function tick3(){ try { build(); jump(); processMean(); dashReport(); pushProg(); } catch(e){ try { (W.__pelErr = String((e && e.stack) || e)); } catch(x){} } }
   setInterval(tick3, 1500);
   setTimeout(tick3, 700);
 })();

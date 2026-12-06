@@ -2285,6 +2285,154 @@ export function pelInjectApiBase(html: string): string {
   setInterval(tick2, 1200);
   setTimeout(tick2, 600);
 })();
+</script>
+<style id="ux-style">
+  header.navbar{backdrop-filter:saturate(160%) blur(12px);-webkit-backdrop-filter:saturate(160%) blur(12px);background:rgba(255,255,255,.92)!important;box-shadow:0 1px 0 rgba(99,102,241,.10),0 10px 30px rgba(30,41,90,.06)}
+  .nav-link{border-radius:999px;padding:8px 13px!important;font-weight:700;font-size:13px;transition:background .18s ease,transform .18s ease,box-shadow .18s ease;white-space:nowrap}
+  .nav-link:hover{background:#eef2ff;transform:translateY(-1px)}
+  .nav-link.active{background:linear-gradient(120deg,#4f46e5,#7c3aed);color:#fff!important;box-shadow:0 6px 16px rgba(79,70,229,.30)}
+  .dashboard-hero-card,.dashboard-card,.card,.subject-card{transition:transform .2s ease,box-shadow .2s ease}
+  .dashboard-hero-card:hover,.dashboard-card:hover{transform:translateY(-2px);box-shadow:0 14px 34px rgba(20,24,50,.12)!important}
+  main.main h2,main.main h3{letter-spacing:-.2px}
+  button,input,select,textarea{font-family:inherit}
+  button:active{transform:translateY(1px)}
+  input:focus,textarea:focus,select:focus{outline:3px solid rgba(99,102,241,.22);border-color:#818cf8!important}
+  #ux-search-wrap{position:relative;flex:0 0 auto;margin-inline-start:10px}
+  #ux-search{width:190px;max-width:26vw;border:1px solid #d8d2f0;background:#f8f9ff;border-radius:999px;padding:8px 34px 8px 12px;font-size:13px;font-weight:600;color:#312e81;transition:width .22s ease,box-shadow .22s}
+  #ux-search:focus{width:280px;max-width:44vw;background:#fff;box-shadow:0 10px 26px rgba(49,46,129,.14)}
+  #ux-sicon{position:absolute;inset-inline-end:11px;top:50%;transform:translateY(-50%);opacity:.55;font-size:14px;pointer-events:none}
+  #ux-results{position:absolute;top:calc(100% + 8px);inset-inline-start:0;width:min(420px,86vw);background:#fff;border:1px solid #e2e8f0;border-radius:14px;box-shadow:0 18px 44px rgba(15,23,42,.16);padding:6px;display:none;z-index:1200;max-height:56vh;overflow:auto}
+  #ux-results.open{display:block}
+  .ux-item{display:flex;align-items:center;gap:8px;padding:9px 11px;border-radius:10px;cursor:pointer;font-size:13.5px;color:#1e293b}
+  .ux-item:hover,.ux-item.sel{background:#eef2ff}
+  .ux-item .ux-tag{margin-inline-start:auto;font-size:11px;color:#6366f1;background:#eef2ff;border-radius:7px;padding:2px 8px;font-weight:700;flex-shrink:0}
+  .ux-empty{padding:12px;color:#64748b;font-size:13px;text-align:center}
+  #ux-jump{position:sticky;top:62px;z-index:45;display:flex;gap:7px;flex-wrap:wrap;align-items:center;background:rgba(255,255,255,.9);backdrop-filter:blur(8px);-webkit-backdrop-filter:blur(8px);border:1px solid #e2e8f0;border-radius:12px;padding:7px 10px;margin:8px auto 4px;max-width:860px;box-shadow:0 8px 22px rgba(30,41,90,.07)}
+  #ux-jump .ux-chip{border:1px solid #d8d2f0;background:#fff;color:#3730a3;font-size:12.5px;font-weight:700;border-radius:999px;padding:6px 12px;cursor:pointer;transition:.16s}
+  #ux-jump .ux-chip:hover{background:#eef2ff;transform:translateY(-1px)}
+  #ux-jump .ux-label{font-size:11.5px;color:#64748b;font-weight:700;margin-inline-end:2px}
+  @media (max-width:900px){#ux-search{width:150px}#ux-jump{top:56px}}
+</style>
+<script>
+(function(){
+  var W = window;
+  function esc(t){ return String(t == null ? "" : t).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/\"/g,"&quot;"); }
+  function norm(s){ return String(s || "").split(String.fromCharCode(8204)).join("").split("ي").join("ی").split("ك").join("ک"); }
+  var ZWNJ = String.fromCharCode(8204);
+  var IDX = null, IDXP = null;
+  function index(){
+    if (IDX) return Promise.resolve(IDX);
+    if (!IDXP) IDXP = fetch("data/learning.json", { cache: "force-cache" }).then(function(r){ return r.json(); }).then(function(j){
+      IDX = [];
+      for (var k in j) IDX.push({ h: "#/lessons/" + k, t: j[k].title || k, tag: (j[k].subject || "") + (j[k].grade ? " " + j[k].grade : ""), n: norm((j[k].title || "") + " " + (j[k].subject || "") + " " + (j[k].grade || "")) });
+      return IDX;
+    }).catch(function(){ IDXP = null; IDX = []; return IDX; });
+    return IDXP;
+  }
+  function featureItems(){
+    var out = [];
+    var links = document.querySelectorAll(".nav-link");
+    for (var i = 0; i < links.length; i++) {
+      var a = links[i];
+      var h = a.getAttribute("href") || "";
+      if (!h) continue;
+      out.push({ h: h, t: (a.innerText || "").trim().split(String.fromCharCode(10))[0], tag: "بخش", n: norm(a.innerText || "") });
+    }
+    return out;
+  }
+  function build(){
+    if (document.getElementById("ux-search-wrap")) return;
+    var inner = document.querySelector(".navbar-inner") || document.querySelector("header.navbar") || document.body;
+    var wrap = document.createElement("div");
+    wrap.id = "ux-search-wrap";
+    wrap.innerHTML = "<input id='ux-search' type='text' placeholder='🔍 جست‌وجوی درس یا بخش…' autocomplete='off' /><span id='ux-sicon'>⌕</span><div id='ux-results'></div>";
+    inner.appendChild(wrap);
+    var input = document.getElementById("ux-search");
+    var box = document.getElementById("ux-results");
+    var sel = -1, items = [];
+    function render(q){
+      var nq = norm(q);
+      if (!nq) { box.classList.remove("open"); box.innerHTML = ""; return; }
+      index().then(function(lessons){
+        var feats = featureItems();
+        var res = [];
+        for (var i = 0; i < feats.length && res.length < 4; i++) if (feats[i].n.indexOf(nq) >= 0) res.push(feats[i]);
+        for (var j = 0; j < lessons.length && res.length < 10; j++) if (lessons[j].n.indexOf(nq) >= 0) res.push(lessons[j]);
+        items = res;
+        sel = -1;
+        if (!res.length) { box.innerHTML = "<div class='ux-empty'>چیزی پیدا نشد — مثلاً بنویس: «ستایش»، «ریاضی پنجم»، «آزمون»</div>"; box.classList.add("open"); return; }
+        var h = "";
+        for (var k = 0; k < res.length; k++) h += "<div class='ux-item' data-h='" + esc(res[k].h) + "' data-k='" + k + "'><span>▸</span><span>" + esc(res[k].t) + "</span><span class='ux-tag'>" + esc(res[k].tag) + "</span></div>";
+        box.innerHTML = h;
+        box.classList.add("open");
+      });
+    }
+    function go(k){
+      if (k < 0 || k >= items.length) return;
+      W.location.hash = items[k].h;
+      box.classList.remove("open");
+      input.blur();
+    }
+    input.addEventListener("input", function(){ render(input.value); });
+    input.addEventListener("keydown", function(e){
+      if (e.key === "ArrowDown") { sel = Math.min(sel + 1, items.length - 1); paint(); e.preventDefault(); }
+      else if (e.key === "ArrowUp") { sel = Math.max(sel - 1, 0); paint(); e.preventDefault(); }
+      else if (e.key === "Enter") { go(sel < 0 ? 0 : sel); }
+      else if (e.key === "Escape") { box.classList.remove("open"); input.blur(); }
+    });
+    function paint(){
+      var els = box.querySelectorAll(".ux-item");
+      for (var i = 0; i < els.length; i++) els[i].classList.toggle("sel", i === sel);
+    }
+    box.addEventListener("click", function(e){
+      var t = e.target;
+      while (t && t !== box && !t.getAttribute("data-h")) t = t.parentNode;
+      if (t && t.getAttribute && t.getAttribute("data-h")) {
+        W.location.hash = t.getAttribute("data-h");
+        box.classList.remove("open");
+        input.value = "";
+      }
+    });
+    document.addEventListener("click", function(e){
+      if (!wrap.contains(e.target)) box.classList.remove("open");
+    });
+    W.addEventListener("keydown", function(e){
+      if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) {
+        e.preventDefault();
+        input.focus();
+        input.select();
+      }
+    });
+  }
+  function jump(){
+    var isLesson = (W.location.hash || "").indexOf("#/lessons/") === 0;
+    var bar = document.getElementById("ux-jump");
+    if (!isLesson) { if (bar) bar.remove(); return; }
+    if (bar) return;
+    var main = document.querySelector("main") || document.body;
+    bar = document.createElement("div");
+    bar.id = "ux-jump";
+    var chips = [
+      ["🗺️ مسیر یادگیری", "#lrn-panel"],
+      ["📖 کتاب درسی", "#ktb-panel"],
+      ["🎧 متن و صوت", ".lesson-page"],
+      ["💬 نظرات", ".comments-section"],
+    ];
+    var h = "<span class='ux-label'>در این صفحه:</span>";
+    for (var i = 0; i < chips.length; i++) h += "<button class='ux-chip' data-s='" + chips[i][1] + "'>" + chips[i][0] + "</button>";
+    bar.innerHTML = h;
+    main.insertBefore(bar, main.firstChild);
+    bar.addEventListener("click", function(e){
+      var t = e.target;
+      if (!t || !t.getAttribute || !t.getAttribute("data-s")) return;
+      var el = document.querySelector(t.getAttribute("data-s"));
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  }
+  function tick3(){ try { build(); jump(); } catch(e){} }
+  setInterval(tick3, 1500);
+  setTimeout(tick3, 700);
+})();
 </script>`;
   return html.replace("</head>", shim + "</head>");
 }

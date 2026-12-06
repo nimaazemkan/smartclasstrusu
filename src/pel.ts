@@ -1504,6 +1504,28 @@ export async function pelHandle(
     return [200, { ok: true, message: "فایل کتاب گویا با موفقیت حذف گردید." }];
   }
 
+  // ---------- 🎬 ویدیوی آموزشی درس ----------
+  {
+    const vm = /^\/lesson-video\/([^/]+)$/.exec(P);
+    if (vm && M === "GET") {
+      const vids = ((await pelGet("lessonVideos")) || []) as Row[];
+      const v: any = vids.find((x: any) => x.id === vm![1]);
+      return [200, { url: v ? String(v.url || "") : "", title: v ? String(v.title || "") : "" }];
+    }
+    if (vm && M === "POST") {
+      const e = need("admin"); if (e) return e;
+      const vids = ((await pelGet("lessonVideos")) || []) as Row[];
+      const url = String((B && B.url) || "").trim();
+      const title = String((B && B.title) || "").trim();
+      const i = vids.findIndex((x: any) => x.id === vm![1]);
+      if (!url) { if (i >= 0) vids.splice(i, 1); }
+      else if (i >= 0) { (vids[i] as any).url = url; (vids[i] as any).title = title; }
+      else vids.push({ id: vm![1], url, title } as any);
+      await pelPut("lessonVideos", vids);
+      return [200, { ok: true }];
+    }
+  }
+
   // ---------- TTS ----------
   if (P === "/tts" && M === "GET") return [404, { error: "tts-unavailable" }];
 
@@ -1820,7 +1842,7 @@ export function pelInjectApiBase(html: string): string {
       "<div class='lrn-bar'><i style='width:" + Math.round(stepsDone(lid) * 100 / 6) + "%'></i></div>" +
       "<div style='padding:4px 18px 0;font-size:12px;color:#475569' id='lrn-progtxt'>قدم‌های تکمیل‌شده: " + faNum(stepsDone(lid)) + " از ۶</div>" +
       "<div class='lrn-tabs'>" +
-      ["goal|🎯 هدف", "dars|📖 درسنامه", "ex|💡 مثال‌ها", "pr|✏️ تمرین", "solve|📘 گام‌به‌گام", "quiz|📝 آزمونک", "rev|🔄 مرور"].map(function(t){
+      ["goal|🎯 هدف", "dars|📖 درسنامه", "ex|💡 مثال‌ها", "pr|✏️ تمرین", "solve|📘 گام‌به‌گام", "quiz|📝 آزمونک", "aud|🔊 هم‌خوانی", "vid|🎬 ویدیو", "rev|🔄 مرور"].map(function(t){
         var p = t.split("|");
         return "<button class='lrn-tab' data-t='" + p[0] + "'>" + p[1] + "</button>";
       }).join("") + "</div><div class='lrn-body' id='lrn-body'></div>";
@@ -1870,7 +1892,9 @@ export function pelInjectApiBase(html: string): string {
       }
       h += "<div id='lrn-prh-" + i + "'></div>" +
         "<button class='lrn-btn' data-act='prhint' data-i='" + i + "'>💡 راهنمایی بگیر</button>" +
+        "<button class='lrn-btn' data-act='hint' data-i='" + i + "'>🤖 کمکم کن</button>" +
         (x.type !== "mcq" ? "<button class='lrn-btn b' data-act='prshow' data-i='" + i + "'>نمایش پاسخ</button>" : "") +
+        "<div id='lrn-aih-" + i + "'></div>" +
         "<div id='lrn-prf-" + i + "'></div></div>";
     });
     if (!(L.practice || []).length) h = "<p style='color:#64748b'>تمرینی ثبت نشده است.</p>";
@@ -1898,7 +1922,8 @@ export function pelInjectApiBase(html: string): string {
       } else {
         h += "<button class='lrn-btn b' data-act='qshow' data-i='" + i + "'>نمایش پاسخ</button>";
       }
-      h += "<div id='lrn-qf-" + i + "'></div></div>";
+      h += "<button class='lrn-btn' data-act='qhint' data-i='" + i + "'>🤖 کمکم کن</button>" +
+        "<div id='lrn-qai-" + i + "'></div><div id='lrn-qf-" + i + "'></div></div>";
     });
     h += "<button class='lrn-btn' data-act='qagain'>🔄 آزمونک را دوباره بدهم</button>";
     return h;
@@ -1921,12 +1946,185 @@ export function pelInjectApiBase(html: string): string {
       "<button class='lrn-btn' data-act='mistakes'>دفترچه را ببینم</button><div id='lrn-mist' style='display:none'></div></div>";
     return h;
   }
+  function splitSents(t){
+    var out = [], cur = "", s = String(t || "");
+    for (var i = 0; i < s.length; i++) {
+      cur += s[i];
+      if (s[i] === "\\n" || s[i] === "." || s[i] === "!" || s[i] === "؟" || s[i] === "?") {
+        var j = i + 1;
+        while (j < s.length && (s[j] === " " || s[j] === "\\n")) j++;
+        var piece = cur.replace(/\\s+/g, " ").trim();
+        if (piece) out.push(piece);
+        cur = "";
+        i = j - 1;
+      }
+    }
+    if (cur.replace(/\\s+/g, " ").trim()) out.push(cur.replace(/\\s+/g, " ").trim());
+    return out;
+  }
+  function audHtml(lid, L){
+    setTimeout(function(){ loadAud(lid); }, 10);
+    return "<div class='lrn-card'><h4>🔊 هم‌خوانی متن و صوت</h4><div style='font-size:13.5px;line-height:2'>هر جمله هنگام پخش برجسته می‌شود؛ روی هر جمله کلیک کن تا از همان‌جا پخش شود. اگر صوت رسمی درس موجود نباشد، «پخش با صدای رایانه» متن را برایت می‌خواند. 🎧</div></div>" +
+      "<div id='lrn-audbox'>در حال آماده‌سازی…</div>" +
+      "<button class='lrn-btn r' data-act='audstop'>⏹ توقف پخش</button>";
+  }
+  function loadAud(lid){
+    var box = document.getElementById("lrn-audbox");
+    if (!box) return;
+    fetch("../api/pel/lessons/" + lid, { cache: "force-cache" }).then(function(r){ return r.json(); }).then(function(j){
+      var secs = (((j || {}).lesson || {}).sections) || [];
+      if (!secs.length && ((j || {}).lesson || {}).content) secs = [{ id: "", title: ((j || {}).lesson || {}).title || "متن درس", content: ((j || {}).lesson || {}).content, audioUrl: "" }];
+      if (!secs.length) { box.innerHTML = "<p style='color:#64748b'>متنی برای هم‌خوانی یافت نشد.</p>"; return; }
+      var h = "";
+      for (var i = 0; i < secs.length; i++) {
+        var sents = splitSents(secs[i].content || "");
+        secs[i].__sents = sents;
+        h += "<div class='lrn-card'><h4>" + esc(secs[i].title || ("بخش " + faNum(i + 1))) + "</h4>";
+        if (secs[i].audioUrl) h += "<button class='lrn-btn b' data-act='audplay' data-i='" + i + "'>▶️ پخش صوت رسمی</button>";
+        h += "<button class='lrn-btn' data-act='ttsplay' data-i='" + i + "'>🔈 پخش با صدای رایانه</button>";
+        h += "<div style='font-size:14px;line-height:2.2;margin-top:6px'>";
+        for (var k = 0; k < sents.length; k++) h += "<span id='lrn-s-" + i + "-" + k + "' data-act='audseek' data-i='" + i + "' data-k='" + k + "' style='cursor:pointer;border-radius:6px;padding:1px 2px'>" + esc(sents[k]) + " </span>";
+        h += "</div></div>";
+      }
+      box.innerHTML = h;
+      window.__lrnA = { secs: secs, playing: -1, mode: "", __last: -1 };
+    }).catch(function(){ box.innerHTML = "<p style='color:#64748b'>در حال حاضر متن درس در دسترس نیست.</p>"; });
+  }
+  function audClearHi(){
+    var A = window.__lrnA;
+    if (!A || A.__last == null || A.__last < 0) return;
+    var el = document.getElementById("lrn-s-" + A.playing + "-" + A.__last);
+    if (el) el.style.background = "";
+    A.__last = -1;
+  }
+  function audHi(i, k){
+    var el = document.getElementById("lrn-s-" + i + "-" + k);
+    if (el) { el.style.background = "#fde68a"; try { el.scrollIntoView({ block: "nearest" }); } catch(e){} }
+  }
+  function audStop(){
+    window.__lrnTtsStop = true;
+    try { if (window.__lrnAudioEl) window.__lrnAudioEl.pause(); } catch(e){}
+    try { if (window.__lrnTtsEl) window.__lrnTtsEl.pause(); } catch(e){}
+    audClearHi();
+    if (window.__lrnA) window.__lrnA.playing = -1;
+  }
+  function audMarks(sec){
+    var sents = sec.__sents || [], total = 0, j, marks = [], acc = 0;
+    for (j = 0; j < sents.length; j++) total += sents[j].length + 1;
+    for (j = 0; j < sents.length; j++) { marks.push({ s: acc / Math.max(total, 1), e: (acc + sents[j].length + 1) / Math.max(total, 1) }); acc += sents[j].length + 1; }
+    return marks;
+  }
+  function audPlay(i, seekK){
+    var A = window.__lrnA;
+    if (!A || !A.secs[i]) return;
+    audStop();
+    window.__lrnTtsStop = false;
+    var sec = A.secs[i];
+    if (!sec.audioUrl) { ttsPlay(i); return; }
+    if (!window.__lrnAudioEl) window.__lrnAudioEl = new Audio();
+    var au = window.__lrnAudioEl;
+    A.playing = i; A.mode = "rec"; A.__last = -1;
+    var marks = audMarks(sec);
+    au.src = sec.audioUrl;
+    au.ontimeupdate = function(){
+      if (window.__lrnA !== A || A.playing !== i || A.mode !== "rec") return;
+      var d = au.duration || 0;
+      if (!d) return;
+      var t = au.currentTime / d;
+      for (var k = 0; k < marks.length; k++) {
+        if (t >= marks[k].s && t < marks[k].e) {
+          if (A.__last !== k) {
+            if (A.__last >= 0) { var pe = document.getElementById("lrn-s-" + i + "-" + A.__last); if (pe) pe.style.background = ""; }
+            A.__last = k; audHi(i, k);
+          }
+          break;
+        }
+      }
+    };
+    au.onended = function(){ audClearHi(); A.playing = -1; };
+    au.onloadedmetadata = function(){
+      if (seekK != null && seekK >= 0 && au.duration) {
+        var sents = sec.__sents || [], total = 0, acc = 0, j;
+        for (j = 0; j < sents.length; j++) total += sents[j].length + 1;
+        for (j = 0; j < seekK && j < sents.length; j++) acc += sents[j].length + 1;
+        try { au.currentTime = au.duration * (acc / Math.max(total, 1)); } catch(e){}
+      }
+    };
+    au.play().catch(function(){});
+  }
+  function ttsPlay(i){
+    var A = window.__lrnA;
+    if (!A || !A.secs[i]) return;
+    audStop();
+    window.__lrnTtsStop = false;
+    A.playing = i; A.mode = "tts"; A.__last = -1;
+    var sents = A.secs[i].__sents || [];
+    var step = function(k){
+      if (window.__lrnTtsStop || window.__lrnA !== A || A.playing !== i || A.mode !== "tts") return;
+      if (k >= sents.length) { audClearHi(); A.playing = -1; return; }
+      if (A.__last >= 0) { var pe = document.getElementById("lrn-s-" + i + "-" + A.__last); if (pe) pe.style.background = ""; }
+      A.__last = k; audHi(i, k);
+      var txt = sents[k].slice(0, 500);
+      fetch(W.__PEL_API_BASE__ + "/tts?text=" + encodeURIComponent(txt) + "&format=farid", { cache: "force-cache" }).then(function(r){ return r.blob(); }).then(function(b){
+        if (window.__lrnTtsStop || window.__lrnA !== A || A.playing !== i || A.mode !== "tts") return;
+        if (!window.__lrnTtsEl) window.__lrnTtsEl = new Audio();
+        var ta = window.__lrnTtsEl;
+        ta.src = URL.createObjectURL(b);
+        ta.onended = function(){ step(k + 1); };
+        ta.onerror = function(){ step(k + 1); };
+        ta.play().catch(function(){ step(k + 1); });
+      }).catch(function(){ step(k + 1); });
+    };
+    step(0);
+  }
+  function audSeek2(i, k){
+    var A = window.__lrnA;
+    if (!A || !A.secs[i]) return;
+    if (A.playing === i && A.mode === "rec" && window.__lrnAudioEl && window.__lrnAudioEl.duration) {
+      var sents = A.secs[i].__sents || [], total = 0, acc = 0, j;
+      for (j = 0; j < sents.length; j++) total += sents[j].length + 1;
+      for (j = 0; j < k && j < sents.length; j++) acc += sents[j].length + 1;
+      try { window.__lrnAudioEl.currentTime = window.__lrnAudioEl.duration * (acc / Math.max(total, 1)); } catch(e){}
+    } else {
+      audPlay(i, k);
+    }
+  }
+  function vidHtml(lid, L){
+    setTimeout(function(){ loadVid(lid); }, 10);
+    return "<div class='lrn-card'><h4>🎬 ویدیوی آموزشی درس</h4><div id='lrn-vidbox' style='font-size:13.5px;line-height:2'>در حال جست‌وجو…</div></div>";
+  }
+  function loadVid(lid){
+    var box = document.getElementById("lrn-vidbox");
+    if (!box) return;
+    fetch("../api/pel/lesson-video/" + lid, { cache: "no-store" }).then(function(r){ return r.json(); }).then(function(j){
+      if (j && j.url) {
+        box.innerHTML = (j.title ? "<div style='font-weight:700;margin-bottom:6px'>" + esc(j.title) + "</div>" : "") +
+          "<video controls preload='metadata' style='width:100%;max-height:420px;border-radius:12px;background:#000' src='" + esc(j.url) + "'></video>";
+      } else {
+        box.innerHTML = "<div style='color:#64748b'>هنوز ویدیویی برای این درس ثبت نشده است. 🎬<br>معلم یا مدیر می‌تواند لینک ویدیوی کوتاه آموزشی درس را ثبت کند تا همین‌جا برای همه‌ی دانش‌آموزان پخش شود.</div>";
+      }
+    }).catch(function(){ box.innerHTML = "<div style='color:#64748b'>ویدیو در دسترس نیست.</div>"; });
+  }
+  function askHint(boxId, q, subj, les, ctx, more){
+    var box = document.getElementById(boxId);
+    if (!box) return;
+    box.innerHTML = "<div class='lrn-hint'>🤖 معلم هوشمند در حال فکر کردن است…</div>";
+    fetch("../api/pel/hint", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ q: q, subject: subj, lesson: les, ctx: ctx || "", more: !!more, k: (W.__pelK || (W.__pelK = "k" + String(Date.now() % 1000000))) })
+    }).then(function(r){ return r.json(); }).then(function(j){
+      var t = j.hint || "یک بار دیگر متن درس را با دقت بخوان. 💪";
+      box.innerHTML = "<div class='lrn-hint'>🤖 راهنمای معلم هوشمند: " + esc(t) + "</div>" +
+        (more ? "" : "<button class='lrn-btn' data-act='hintmore' data-box='" + boxId + "'>🤖 یک قدم جلوتر راهنمایی کن</button>");
+      box.setAttribute("data-q", q); box.setAttribute("data-subj", subj); box.setAttribute("data-les", les); box.setAttribute("data-ctx", ctx || "");
+    }).catch(function(){ box.innerHTML = "<div class='lrn-hint'>ارتباط با راهنمای هوشمند برقرار نشد؛ کمی بعد تلاش کن یا از معلم بپرس. 🌱</div>"; });
+  }
   function render(lid, L, t){
     var body = document.getElementById("lrn-body");
     if (!body) return;
     var tabs = document.querySelectorAll("#lrn-panel .lrn-tab");
     for (var i = 0; i < tabs.length; i++) tabs[i].classList.toggle("on", tabs[i].getAttribute("data-t") === t);
-    var fn = { goal: goalHtml, dars: darsHtml, ex: exHtml, pr: prHtml, solve: solveHtml, quiz: quizHtml, rev: revHtml }[t] || goalHtml;
+    var fn = { goal: goalHtml, dars: darsHtml, ex: exHtml, pr: prHtml, solve: solveHtml, quiz: quizHtml, rev: revHtml, aud: audHtml, vid: vidHtml }[t] || goalHtml;
     body.innerHTML = fn(lid, L);
     body.scrollTop = 0;
     if (t === "goal") markStep(lid, "goal");
@@ -2034,6 +2232,22 @@ export function pelInjectApiBase(html: string): string {
       reviewUpd(L.cards[i], lid, true);
       t.parentNode.innerHTML = "<div class='lrn-exp'>امروز دوباره مرور می‌شود 🔁</div>";
     }
+    else if (act === "hint") {
+      var xh = L.practice[i];
+      askHint("lrn-aih-" + i, xh.q, L.subject, L.title, (L.darsname && L.darsname[0] ? L.darsname[0].p : ""), false);
+    }
+    else if (act === "qhint") {
+      var qh = L.quiz[i];
+      askHint("lrn-qai-" + i, qh.q, L.subject, L.title, (L.darsname && L.darsname[0] ? L.darsname[0].p : ""), false);
+    }
+    else if (act === "hintmore") {
+      var bx = document.getElementById(t.getAttribute("data-box") || "");
+      if (bx) askHint(bx.id, bx.getAttribute("data-q") || "", bx.getAttribute("data-subj") || "", bx.getAttribute("data-les") || "", bx.getAttribute("data-ctx") || "", true);
+    }
+    else if (act === "audplay") { audPlay(i, null); }
+    else if (act === "ttsplay") { ttsPlay(i); }
+    else if (act === "audstop") { audStop(); }
+    else if (act === "audseek") { audSeek2(i, parseInt(t.getAttribute("data-k") || "0", 10)); }
     else if (act === "mistakes") {
       var box2 = document.getElementById("lrn-mist");
       if (!box2) return;

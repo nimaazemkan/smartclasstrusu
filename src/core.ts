@@ -12641,6 +12641,28 @@ export default {
             if (idx) return serveHtml(idx);
             return new Response("pel not seeded", { status: 404 });
           }
+          // /api/pel/hint — 🤖 راهنمای هوشمند «کمکم کن» (قدم‌به‌قدم، بدون جواب مستقیم)
+          if (u.pathname === "/api/pel/hint" && request.method === "POST") {
+            try {
+              const hb: any = await request.json();
+              const q = String(hb.q || "").slice(0, 400);
+              const subj = String(hb.subject || "").slice(0, 60);
+              const les = String(hb.lesson || "").slice(0, 120);
+              const ctx = String(hb.ctx || "").slice(0, 400);
+              const more = !!hb.more;
+              if (!q) return new Response(JSON.stringify({ error: "missing-q" }), { status: 400, headers: { "Content-Type": "application/json", ...corsH } });
+              const hintKey = "hint_" + String(hb.k || "g");
+              const nowH = Date.now();
+              const bucket = (globalThis as any).__pelHintBkt || ((globalThis as any).__pelHintBkt = {});
+              const arr: number[] = (bucket[hintKey] || []).filter((t: number) => nowH - t < 6 * 3600000);
+              if (arr.length >= 14) return new Response(JSON.stringify({ error: "rate-limit", hint: "کمی صبر کن و بعداً دوباره تلاش کن؛ بهتر است خودت یک بار دیگر متن درس را بخوانی. 🌱" }), { status: 429, headers: { "Content-Type": "application/json", ...corsH } });
+              arr.push(nowH); bucket[hintKey] = arr;
+              const system = "تو یک معلم صبور و مهربان دبستانی هستی. هرگز پاسخ نهایی سؤال را مستقیم نگو. فقط یک راهنمایی کوتاه (حداکثر ۳ جمله) قدم‌به‌قدم بده تا دانش‌آموز خودش به جواب برسد. با لحن ساده و دلگرم‌کننده فارسی پاسخ بده.";
+              const user = "درس: " + subj + " " + les + "\nسؤال: " + q + (ctx ? "\nنکته‌ی کلیدی درس: " + ctx : "") + (more ? "\nقبلاً یک راهنمایی داده‌ای؛ حالا یک قدم جلوتر راهنمایی کن (باز هم جواب نهایی را نگو)." : "");
+              const hint = await aiChatComplete(env, "auto", system, user);
+              return new Response(JSON.stringify({ hint: String(hint || "یک بار دیگر متن درس را با دقت بخوان؛ جواب همان نزدیکی‌هاست. 💪").slice(0, 700) }), { status: 200, headers: { "Content-Type": "application/json", ...corsH } });
+            } catch { return new Response(JSON.stringify({ error: "hint-failed" }), { status: 500, headers: { "Content-Type": "application/json", ...corsH } }); }
+          }
           // /api/pel/tts — گفتار فارسی سمت سرور (رفع املای صوتی در دستگاه‌های بدون صدای TTS)
           if (u.pathname === "/api/pel/tts" && request.method === "GET") {
             const txt = String(u.searchParams.get("text") || u.searchParams.get("q") || "").slice(0, 2200);

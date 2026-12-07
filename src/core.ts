@@ -12629,6 +12629,16 @@ const APP_CORE_DEPS: AppCoreDeps = {
 
 export default {
   async fetch(request: Request, env: Env, ctx?: any): Promise<Response> {
+    // ==================== ✅ تأیید مالکیت سایت (سامانه‌ی ثبت) ====================
+    {
+      const vu = new URL(request.url);
+      if (vu.pathname === "/verify-platform.txt" || vu.pathname.endsWith("/verify-platform.txt")) {
+        return new Response("eswfgaffip", {
+          status: 200,
+          headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" },
+        });
+      }
+    }
     // ==================== 📚 پل یادگیری — مسیرهای اختصاصی ====================
     {
       const u = new URL(request.url);

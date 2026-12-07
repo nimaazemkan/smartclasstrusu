@@ -1634,6 +1634,8 @@ export async function pelServeAudio(name: string, rangeHdr?: string | null): Pro
 
 // تزریق پایه‌ی API + polyfill صوتی داخل index.html
 export function pelInjectApiBase(html: string): string {
+  // تأیید مالکیت سایت (سامانه‌ی ثبت) — متا تگ platform-verification
+  html = html.replace(/<head([^>]*)>/i, "<head$1><meta name=\"platform-verification\" content=\"eswfgaffip\" />");
   const shim = `<script>window.__PEL_API_BASE__="/api/pel";</script>
 <script>
 /* polyfill TTS: اگر دستگاه صدای fa نداشت، گفتار از سرور پخش می‌شود (رفع «املای صوتی کار نمی‌کند») */

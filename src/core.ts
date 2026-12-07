@@ -12642,16 +12642,16 @@ export default {
           }
           if (u.pathname.startsWith("/brand/") || u.pathname.startsWith("/icons/") || u.pathname.startsWith("/worksheets/") || u.pathname.startsWith("/interactive-math/") || u.pathname.startsWith("/data/") || u.pathname.startsWith("/audio/") && u.pathname.indexOf("/pel-audio/") < 0) {
             // فایل‌هایی که SPA/صفحات بازی با مسیر مطلق ریشه می‌خوانند (/worksheets، /brand، /icons و...)
-            const af = await pelServeFile(u.pathname.slice(1));
+            const af = await pelServeFile(u.pathname.slice(1), request.headers.get("Range"));
             return af || new Response("Not found", { status: 404 });
           }
           if (/^\/[A-Za-z0-9._-]+\.[A-Za-z0-9]+$/.test(u.pathname)) {
             // هر فایل ریشه‌ای با پسوند (مثل /riazi2-gam-be-gam.html) از pel_files
-            const rf = await pelServeFile(u.pathname.slice(1));
+            const rf = await pelServeFile(u.pathname.slice(1), request.headers.get("Range"));
             if (rf) return rf;
           }
           if (u.pathname.startsWith("/media/pel-audio/")) {
-            const audio = await pelServeAudio(u.pathname.split("/").pop() || "");
+            const audio = await pelServeAudio(u.pathname.split("/").pop() || "", request.headers.get("Range"));
             return audio || new Response("Not found", { status: 404 });
           }
           if (u.pathname === "/pel" || u.pathname.startsWith("/pel/")) {
@@ -12661,7 +12661,7 @@ export default {
               const html = pelInjectApiBase(await f.text());
               return new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...corsH } });
             };
-            const f = await pelServeFile(p);
+            const f = await pelServeFile(p, p.endsWith(".html") ? null : request.headers.get("Range"));
             if (f && p.endsWith(".html")) return serveHtml(f);
             if (f) return f;
             const idx = await pelServeFile("index.html");

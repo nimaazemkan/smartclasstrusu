@@ -1551,7 +1551,41 @@ export async function pelHandle(
 }
 
 // ---------- سرو فایل‌های استاتیک پل یادگیری از Turso ----------
-export async function pelServeFile(path: string): Promise<Response | null> {
+// پاسخ با پشتیبانی از Range (جست‌وجوی نوار پخش صوت/ویدیو — بدون آن، مرورگر همیشه از اول شروع می‌کند)
+function pelRange(bytes: Uint8Array, mime: string, cache: string, rangeHdr: string | null): Response {
+  const size = bytes.length;
+  const base: Record<string, string> = {
+    "content-type": String(mime || "application/octet-stream"),
+    "cache-control": cache,
+    "accept-ranges": "bytes",
+    "access-control-expose-headers": "Content-Range, Accept-Ranges, Content-Length",
+    "access-control-allow-origin": "*",
+  };
+  if (rangeHdr) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(String(rangeHdr).trim());
+    if (m && (m[1] || m[2])) {
+      let start: number, end: number;
+      if (!m[1]) {
+        const n = parseInt(m[2], 10);
+        start = Math.max(0, size - n); end = size - 1;
+      } else {
+        start = parseInt(m[1], 10);
+        end = m[2] ? Math.min(parseInt(m[2], 10), size - 1) : size - 1;
+      }
+      if (isNaN(start) || isNaN(end) || start > end || start >= size) {
+        return new Response(null, { status: 416, headers: { ...base, "content-range": "bytes */" + size } });
+      }
+      const slice = bytes.slice(start, end + 1);
+      return new Response(slice, {
+        status: 206,
+        headers: { ...base, "content-range": "bytes " + start + "-" + end + "/" + size, "content-length": String(end - start + 1) },
+      });
+    }
+  }
+  return new Response(bytes, { headers: { ...base, "content-length": String(size) } });
+}
+
+export async function pelServeFile(path: string, rangeHdr?: string | null): Promise<Response | null> {
   if (!ensured) { await ensurePelTables(); ensured = true; }
   const row = await DB.prepare("SELECT mime, size, gz FROM pel_files WHERE path = ?").bind(path).first();
   if (!row) return null;
@@ -1561,14 +1595,14 @@ export async function pelServeFile(path: string): Promise<Response | null> {
   // از حالت فشرده خارج می‌کنیم (gzip فقط برای کاهش حجم دیتابیس است)
   const ds = new DecompressionStream("gzip");
   const outBuf = await new Response(new Blob([gzBytes]).stream().pipeThrough(ds)).arrayBuffer();
-  return new Response(outBuf, {
-    headers: {
-      "content-type": String(row.mime || "application/octet-stream"),
-      "cache-control": path.endsWith("index.html") ? "no-store" : "public, max-age=86400",
-    },
-  });
+  return pelRange(
+    new Uint8Array(outBuf),
+    String(row.mime || "application/octet-stream"),
+    path.endsWith("index.html") ? "no-store" : "public, max-age=86400",
+    rangeHdr || null
+  );
 }
-export async function pelServeAudio(name: string): Promise<Response | null> {
+export async function pelServeAudio(name: string, rangeHdr?: string | null): Promise<Response | null> {
   if (!ensured) { await ensurePelTables(); ensured = true; }
   const one = await DB.prepare("SELECT mime, data FROM pel_audio WHERE name = ?").bind(name).first();
   let mime = "audio/mpeg";
@@ -1595,7 +1629,7 @@ export async function pelServeAudio(name: string): Promise<Response | null> {
   const bytes = new Uint8Array(total);
   let off = 0;
   for (const a of arrs) { bytes.set(a, off); off += a.length; }
-  return new Response(bytes, { headers: { "content-type": String(mime || "audio/mpeg"), "cache-control": "public, max-age=86400" } });
+  return pelRange(bytes, String(mime || "audio/mpeg"), "public, max-age=86400", rangeHdr || null);
 }
 
 // تزریق پایه‌ی API + polyfill صوتی داخل index.html
@@ -2541,7 +2575,40 @@ export function pelInjectApiBase(html: string): string {
     if (qa && qa.parentNode === dash && qa.nextSibling) dash.insertBefore(el, qa.nextSibling);
     else dash.appendChild(el);
   }
-  function tick3(){ try { build(); jump(); processMean(); dashReport(); pushProg(); } catch(e){ try { (W.__pelErr = String((e && e.stack) || e)); } catch(x){} } }
+  function fmtT(s){
+    if (!isFinite(s) || s < 0) s = 0;
+    var m = Math.floor(s / 60), ss = Math.floor(s % 60);
+    var d = ["۰","۱","۲","۳","۴","۵","۶","۷","۸","۹"];
+    var r = (m < 10 ? "۰" + m : String(m)) + ":" + (ss < 10 ? "۰" + ss : String(ss));
+    return r.replace(/[0-9]/g, function(x){ return d[+x]; });
+  }
+  function fixSeek(){
+    var wraps = document.querySelectorAll(".audio-book-wrapper");
+    for (var i = 0; i < wraps.length; i++) {
+      (function(wrap){
+        var a = wrap.querySelector("audio");
+        var slider = wrap.querySelector(".audio-seek-slider");
+        if (!a || !slider) return;
+        function sync(){
+          var dur = a.duration || 0;
+          if (dur > 0 && slider.max !== String(Math.floor(dur))) slider.max = String(Math.floor(dur));
+          var times = wrap.querySelectorAll(".time-display");
+          if (times[0]) times[0].textContent = fmtT(a.currentTime);
+          if (times[1]) times[1].textContent = fmtT(dur);
+          if (document.activeElement !== slider) slider.value = String(Math.floor(a.currentTime || 0));
+        }
+        if (!a.getAttribute("data-pma")) {
+          a.setAttribute("data-pma", "1");
+          a.addEventListener("loadedmetadata", sync);
+          a.addEventListener("durationchange", sync);
+          a.addEventListener("timeupdate", sync);
+          a.addEventListener("seeked", sync);
+        }
+        sync();
+      })(wraps[i]);
+    }
+  }
+  function tick3(){ try { build(); jump(); processMean(); dashReport(); pushProg(); fixSeek(); } catch(e){ try { (W.__pelErr = String((e && e.stack) || e)); } catch(x){} } }
   setInterval(tick3, 1500);
   setTimeout(tick3, 700);
 })();
